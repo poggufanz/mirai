@@ -1,0 +1,469 @@
+/* The translucent foreground sits above Shell.BlurEffect. Its parent stays
+ * transparent, so the blur samples the desktop and never covers the text. */
+.mirai-notch {
+  color: #f4f6fb;
+  font-size: 13px;
+}
+.mirai-surface {
+  background-gradient-direction: vertical;
+  border-radius: 0 0 16px 16px;
+}
+.mirai-frost {
+  margin-bottom: 16px;
+}
+.mirai-frost.mirai-joined {
+  margin-bottom: 0;
+}
+.mirai-shelf {
+  border-radius: 0;
+}
+.mirai-panel {
+  padding: 10px 16px 16px;
+  spacing: 12px;
+}
+.mirai-shelf .mirai-panel {
+  padding-bottom: 4px;
+  spacing: 9px;
+}
+
+/* The date follows the native panel font, baseline and allocation. */
+#mirai-date-bar .mirai-side {
+  color: #b6cdff;
+  padding: 0;
+  border-radius: 8px;
+}
+#mirai-date-bar .mirai-side:hover,
+#mirai-date-bar .mirai-side:focus {
+  color: #fff;
+  background-color: rgba(195, 211, 255, 0.12);
+}
+#mirai-date-bar .mirai-clock {
+  font-size: 12px;
+  font-weight: 700;
+  color: #9ce6cf;
+}
+.mirai-hud StIcon {
+  color: #b6cdff;
+}
+.mirai-hud {
+  spacing: 6px;
+  font-size: 12px;
+  max-width: 154px;
+}
+.mirai-fullscreen-clock {
+  color: #fff;
+  font-weight: 700;
+}
+.mirai-panel-lyric {
+  max-width: 150px;
+  color: #9ce6cf;
+  font-size: 12px;
+}
+.mirai-wave {
+  spacing: 2px;
+}
+.mirai-bar {
+  width: 2px;
+  border-radius: 1px;
+  background-color: #9ce6cf;
+}
+
+/* Type, spacing and control states shared by all five tabs. */
+.mirai-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+.mirai-label {
+  font-weight: 600;
+}
+.mirai-muted,
+.mirai-caption,
+.mirai-weekday {
+  color: #bac2d0;
+  font-size: 12px;
+}
+.mirai-caption,
+.mirai-weekday {
+  font-size: 11px;
+}
+.mirai-stack {
+  spacing: 10px;
+}
+.mirai-row {
+  spacing: 7px;
+}
+.mirai-list {
+  spacing: 5px;
+}
+.mirai-copy {
+  spacing: 3px;
+}
+.mirai-button,
+.mirai-play,
+.mirai-primary,
+.mirai-tab,
+.mirai-small,
+.mirai-chip,
+.mirai-segment {
+  color: #ced5e1;
+  border-radius: 8px;
+  padding: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mirai-primary,
+.mirai-chip {
+  padding: 7px 12px;
+  background-color: rgba(182, 205, 255, 0.12);
+  color: #d3e2ff;
+}
+.mirai-play,
+.mirai-primary {
+  color: #152038;
+  background-color: #b6cdff;
+}
+.mirai-play:hover,
+.mirai-primary:hover {
+  background-color: #dfeaff;
+}
+.mirai-button:hover,
+.mirai-tab:hover .mirai-tab-content,
+.mirai-file:hover,
+.mirai-small:hover,
+.mirai-tile:hover,
+.mirai-prayer-toggle:hover,
+.mirai-segment:hover,
+.mirai-chip:hover,
+.mirai-day:hover,
+.mirai-edit:hover,
+.mirai-day-link:hover,
+.mirai-agenda-row:hover {
+  background-color: rgba(224, 234, 255, 0.12);
+  color: #fff;
+}
+.mirai-notch StButton:focus {
+  box-shadow: inset 0 0 0 1px #b6cdff;
+}
+.mirai-header {
+  spacing: 0;
+  padding-bottom: 9px;
+  border-bottom: 1px solid rgba(255,255,255,0.11);
+}
+.mirai-tab {
+  padding: 0;
+  color: #bac2d0;
+}
+.mirai-tab-content {
+  spacing: 0;
+  padding: 7px 6px;
+  min-width: 20px;
+  border-radius: 8px;
+}
+.mirai-notch StButton.mirai-tab:focus {
+  box-shadow: none;
+}
+.mirai-tab:focus .mirai-tab-content {
+  box-shadow: inset 0 0 0 1px #b6cdff;
+}
+.mirai-tab-label {
+  padding-left: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mirai-tab:checked .mirai-tab-content,
+.mirai-small:checked {
+  color: #c4d9ff;
+  background-color: rgba(171, 200, 255, 0.16);
+}
+.mirai-segments {
+  background-color: rgba(255, 255, 255, 0.055);
+  padding: 3px;
+  spacing: 2px;
+  border-radius: 10px;
+}
+.mirai-segment {
+  padding: 4px 11px;
+  border-radius: 7px;
+}
+.mirai-segment:checked {
+  color: #f4f6fb;
+  background-color: rgba(214, 226, 249, 0.15);
+}
+#mirai-notch .mirai-entry {
+  color: #f4f6fb;
+  caret-color: #b6cdff;
+  selection-background-color: #39527d;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px;
+  font-size: 13px;
+}
+#mirai-notch .mirai-entry StLabel.hint-text,
+#mirai-notch .mirai-answer.mirai-muted {
+  color: #bac2d0;
+}
+#mirai-notch .mirai-entry:focus {
+  box-shadow: none;
+  border-color: #96b3eb;
+}
+.mirai-note-editor {
+  height: 118px;
+}
+.mirai-error {
+  color: #ffb79b;
+  font-size: 12px;
+}
+.mirai-card,
+.mirai-answer-body,
+.mirai-note,
+.mirai-message {
+  border-radius: 11px;
+  background-color: rgba(255,255,255,0.055);
+  border: 1px solid rgba(255,255,255,0.09);
+}
+.mirai-detail,
+.mirai-note,
+.mirai-message,
+.mirai-answer-body {
+  padding: 10px 12px;
+  spacing: 6px;
+}
+.mirai-tooltip {
+  background-color: #303744;
+  color: #f4f6fb;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 8px;
+}
+
+/* Media */
+.mirai-player {
+  spacing: 12px;
+}
+.mirai-media-row {
+  spacing: 12px;
+}
+.mirai-art {
+  background-color: rgba(255,255,255,0.08);
+  color: #b6cdff;
+  border-radius: 11px;
+  padding: 4px;
+}
+.mirai-cover {
+  border-radius: 11px;
+}
+.mirai-cover:hover {
+  box-shadow: inset 0 0 0 1px #b6cdff;
+}
+.mirai-scroll {
+  max-height: 90px;
+}
+.mirai-lyrics {
+  spacing: 4px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid rgba(156, 230, 207, 0.38);
+}
+.mirai-lyric {
+  color: #bac2d0;
+  font-size: 12px;
+}
+.mirai-accent {
+  font-size: 14px;
+  color: #9ce6cf;
+  font-weight: 700;
+}
+.mirai-transport {
+  spacing: 18px;
+}
+.mirai-play {
+  border-radius: 20px;
+  padding: 11px;
+}
+.mirai-seek,
+.mirai-level,
+.mirai-water-meter {
+  -barlevel-height: 4px;
+  -barlevel-background-color: rgba(212, 224, 246, 0.21);
+  -barlevel-active-background-color: #b6cdff;
+  -barlevel-overdrive-color: #ffd17f;
+  -barlevel-overdrive-separator-width: 1px;
+  color: #f4f6fb;
+}
+.mirai-seek {
+  height: 18px;
+  -slider-handle-radius: 5px;
+}
+.mirai-level {
+  width: 52px;
+  height: 10px;
+}
+
+/* Hub */
+.mirai-hub,
+.mirai-pair {
+  spacing: 9px;
+}
+.mirai-control {
+  padding: 8px 11px 10px;
+  spacing: 5px;
+}
+.mirai-focus {
+  width: 48px;
+}
+.mirai-water {
+  width: 0;
+}
+.mirai-water-meter {
+  height: 12px;
+}
+.mirai-control StIcon,
+.mirai-tile StIcon,
+.mirai-location StIcon {
+  color: #b6cdff;
+}
+.mirai-small {
+  padding: 4px;
+}
+.mirai-small StIcon {
+  icon-size: 14px;
+}
+.mirai-big {
+  font-size: 24px;
+  font-weight: 700;
+}
+.mirai-water .mirai-big {
+  font-size: 22px;
+}
+.mirai-tile {
+  padding: 9px 11px;
+}
+.mirai-tile-title {
+  color: #f4f6fb;
+  font-size: 16px;
+  font-weight: 700;
+}
+.mirai-tile-body,
+.mirai-prayer-time {
+  spacing: 3px;
+}
+.mirai-control.mirai-target,
+.mirai-pair.mirai-target .mirai-tile {
+  background-color: rgba(182, 205, 255, 0.1);
+  border-color: rgba(182, 205, 255, 0.24);
+}
+.mirai-prayer {
+  padding: 5px 11px;
+  spacing: 6px;
+}
+.mirai-prayer-toggle {
+  border-radius: 7px;
+  padding: 6px 0;
+}
+.mirai-solar {
+  color: #ffd17f;
+  font-weight: 600;
+  font-size: 12px;
+}
+.mirai-arc {
+  height: 56px;
+}
+.mirai-location {
+  padding: 9px 0 4px;
+  border-top: 1px solid rgba(255,255,255,0.10);
+}
+.mirai-today {
+  padding: 2px 6px 0;
+}
+.mirai-date {
+  color: #b6cdff;
+  font-weight: 600;
+  font-size: 12px;
+}
+.mirai-day-link,
+.mirai-agenda-row {
+  padding: 4px 0;
+  border-radius: 6px;
+}
+
+/* Calendar */
+.mirai-calendar {
+  spacing: 2px;
+}
+.mirai-day {
+  border-radius: 8px;
+  color: #d3dae7;
+  padding: 6px 0;
+  font-size: 12px;
+  text-align: center;
+}
+.mirai-weekday {
+  text-align: center;
+}
+.mirai-month .mirai-day {
+  padding: 2px 0;
+}
+.mirai-busy {
+  box-shadow: inset 0 -2px 0 0 #9ab8ed;
+}
+.mirai-adjacent {
+  color: #a7b3c6;
+}
+.mirai-now {
+  color: #9ce6cf;
+  font-weight: 700;
+}
+.mirai-day:checked {
+  background-color: #b6cdff;
+  color: #152038;
+  font-weight: 700;
+}
+.mirai-edit {
+  padding: 2px 0;
+  border-radius: 7px;
+}
+.mirai-task,
+.mirai-event {
+  border-top: 1px solid rgba(255,255,255,0.10);
+  padding: 3px 0;
+  spacing: 4px;
+}
+.mirai-event {
+  color: #c2d8ff;
+  padding: 7px 0;
+}
+.mirai-highlight {
+  background-color: rgba(182,205,255,0.13);
+}
+.mirai-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  color: #121523;
+  font-weight: 700;
+}
+
+/* Shelf & OCR, Mirai AI */
+.mirai-shelf-content {
+  spacing: 8px;
+}
+.mirai-file {
+  padding: 5px 0;
+  border-radius: 8px;
+}
+.mirai-answer {
+  color: #eef4ff;
+  font-size: 13px;
+}
+.mirai-prompt,
+.mirai-answer-body {
+  min-height: 34px;
+}
+
+.mirai-answer-body.mirai-ocr {
+  min-height: 0;
+  border-radius: 9px;
+  padding: 8px 10px;
+}

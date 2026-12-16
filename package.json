@@ -1,0 +1,22 @@
+{
+  "name": "mirai",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "scripts/build.sh",
+    "test": "scripts/test.sh",
+    "typecheck": "tsc --noEmit",
+    "verify": "scripts/verify.sh"
+  },
+  "devDependencies": {
+    "@girs/geoclue-2.0": "5.6.0",
+    "@girs/gnome-shell": "51.0.1",
+    "@girs/secret-1": "5.6.0",
+    "@girs/soup-3.0": "5.6.0",
+    "@types/node": "20.19.43",
+    "adhan": "4.4.6",
+    "esbuild": "0.28.2",
+    "ical.js": "2.2.1",
+    "typescript": "5.9.3"
+  }
+}

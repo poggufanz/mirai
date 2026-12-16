@@ -1,0 +1,64 @@
+// Keep local URIs intact, including escaped spaces. Never touch the actual file.
+export function mergeFiles(existing: string[], incoming: string[]) {
+  const valid = incoming.filter(
+    (s) => typeof s === 'string' && s.length <= 16384 && /^file:\/\/\//i.test(s) && !/[\r\n\0]/.test(s),
+  );
+  return [...new Set([...existing, ...valid])].slice(0, 32);
+}
+
+export function removeFile(files: string[], uri: string) {
+  return files.filter((file) => file !== uri);
+}
+
+export const textLimit = 16384;
+export function validText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= textLimit &&
+    !!value.trim() &&
+    !value.includes('\0') &&
+    new TextEncoder().encode(value).length <= textLimit
+  );
+}
+
+export function remember(previous: string[], text: string, limit: number) {
+  if (!validText(text)) return previous;
+  return [text, ...previous.filter((item) => item !== text)].slice(0, limit);
+}
+
+export function plainTextMime(types: string[]) {
+  if (
+    types.some((type) =>
+      /password|secret|sensitive|x-kde-onlyreplace|x-keepass|concealed|confidential|x-gnome-copied-files|text\/uri-list/i.test(
+        type,
+      ),
+    )
+  )
+    return;
+  return (
+    types.find((type) => /^text\/plain;\s*charset=utf-8$/i.test(type)) ??
+    types.find((type) => type === 'UTF8_STRING' || type === 'text/plain')
+  );
+}
+
+export function selectFiles(
+  files: string[],
+  selected: Set<string>,
+  uri: string,
+  anchor: string,
+  range: boolean,
+) {
+  const start = files.indexOf(anchor),
+    end = files.indexOf(uri);
+  if (end === -1) return selected;
+  const next = new Set(selected);
+  if (range && start !== -1) {
+    for (const file of files.slice(Math.min(start, end), Math.max(start, end) + 1)) next.add(file);
+  } else if (next.has(uri)) next.delete(uri);
+  else next.add(uri);
+  return next;
+}
+
+export type ShelfData = {files: string[]; texts: string[]};
+export type ClipboardData = {history: string[]; enabled: boolean; surface?: string};
+export type TrayMessage = ShelfData | {copy: string} | {remove: string} | {clear: true} | {close: true};

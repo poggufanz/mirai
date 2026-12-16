@@ -1,0 +1,252 @@
+import {clientType, column, launchTray} from './compat';
+import Clutter from 'gi://Clutter';
+import GObject from 'gi://GObject';
+import {frostLayer, setFrost} from './frost';
+import Gio from 'gi://Gio';
+import {TrayChannel} from '../core/channel';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
+import {Lifetime} from '../core/lifetime';
+import {mergeFiles, validText, type TrayMessage} from '../core/files';
+import {fallbackTint, paint} from '../core/surface';
+import {ClipboardHistory} from '../core/clipboard';
+import {listButton, icon, label, copy, iconButton, row, scrollable, space, stack} from './widgets';
+
+export class QuickShelf {
+  readonly actor = new St.BoxLayout({...column, style_class: 'mirai-shelf-content'});
+  private life = new Lifetime();
+  private tray?: Lifetime;
+  private channel?: TrayChannel;
+  private history = new ClipboardHistory(() => this.updateTray());
+  private window?: Meta.Window;
+  private files: string[] = [];
+  private texts: string[] = [];
+  private surface = paint(fallbackTint, true).bottom;
+  private glass = false;
+  private frost?: St.Widget;
+  private fileLabel = label('File tray', 'mirai-title');
+  private fileRow = listButton(
+    'Open file shelf',
+    () => {
+      if (this.window) this.window.activate(global.get_current_time());
+      else this.open();
+    },
+    row(this.fileLabel, space()),
+    'mirai-file',
+  );
+  private ocrButton;
+  private ocrHelp = label('Select an area of the screen to copy its text.', 'mirai-muted', true);
+  private preview = stack();
+  private result = label('', 'mirai-answer', true);
+  private rect = {x: 0, y: 0, width: 0};
+  private visible = false;
+
+  constructor(
+    private settings: Gio.Settings,
+    private path: string,
+    ocr: () => void,
+    private close: () => void,
+    private resize: () => void,
+  ) {
+    this.ocrButton = listButton(
+      'Smart OCR',
+      ocr,
+      row(icon('camera-photo-symbolic', 15), label('Smart OCR')),
+      'mirai-chip',
+    );
+    this.ocrButton.x_expand = false;
+    this.fileLabel.x_expand = true;
+    this.fileRow.x_expand = true;
+    this.ocrHelp.x_expand = true;
+    this.actor.add_child(row(this.fileRow, this.ocrHelp, this.ocrButton));
+    const body = stack();
+    body.add_child(this.result);
+    const preview = scrollable(body, 36);
+    // Keep the frame outside the clipped child on Mutter 46.
+    const frame = stack('mirai-answer-body mirai-ocr');
+    frame.add_child(preview);
+    this.preview.add_child(
+      row(
+        label('Copied from your screen'),
+        space(),
+        iconButton('Copy text again', 'edit-copy-symbolic', () => copy(this.result.text)),
+        iconButton('Forget text', 'window-close-symbolic', () => this.recognized('')),
+      ),
+    );
+    this.preview.add_child(frame);
+    this.preview.hide();
+    this.actor.add_child(this.preview);
+    this.configure();
+  }
+
+  recognized(text: string) {
+    if (!this.ocrButton.visible) return;
+    this.result.text = text;
+    this.preview.visible = !!text;
+    if (this.visible) this.resize();
+  }
+
+  configure() {
+    this.fileRow.visible = this.settings.get_boolean('enable-shelf');
+    this.ocrButton.visible = this.settings.get_boolean('enable-ocr');
+    this.ocrHelp.visible = !this.fileRow.visible;
+    if (!this.ocrButton.visible) {
+      this.result.text = '';
+      this.preview.hide();
+    }
+    this.history.configure(
+      this.fileRow.visible && this.settings.get_boolean('enable-clipboard'),
+      this.settings.get_int('history-size'),
+    );
+    if (!this.fileRow.visible) {
+      this.closeTray();
+      this.files = [];
+      this.texts = [];
+      this.fileLabel.text = 'File tray';
+    } else this.updateTray();
+  }
+
+  setSurface(color: string, glass: boolean) {
+    this.glass = glass;
+    if (this.frost) setFrost(this.frost, glass);
+    if (this.surface === color) return;
+    this.surface = color;
+    this.updateTray();
+  }
+
+  // GTK needs its own input surface for real file drops. Only the background
+  // sits in the compositor, under the specific window owned by this tray.
+  private attachFrost(actor: Meta.WindowActor, tray: Lifetime) {
+    if (actor.get_parent() !== global.window_group || this.frost) return;
+    const backdrop = new St.Widget({
+      name: 'mirai-tray-backdrop',
+      layout_manager: new Clutter.BinLayout(),
+      reactive: false,
+    });
+    const layer = (this.frost = frostLayer());
+    backdrop.add_child(layer);
+    backdrop.add_constraint(
+      new Clutter.BindConstraint({source: actor, coordinate: Clutter.BindCoordinate.ALL}),
+    );
+    actor.bind_property('visible', backdrop, 'visible', GObject.BindingFlags.SYNC_CREATE);
+    global.window_group.insert_child_below(backdrop, actor);
+    setFrost(layer, this.glass);
+    tray.own(() => {
+      this.frost = undefined;
+      backdrop.destroy();
+    });
+    // Mutter reorders managed actors after drops and focus changes. Our
+    // non-window layer must stay immediately below its translucent client.
+    tray.signal(
+      global.display,
+      global.display.connect_after('restacked', () => {
+        const group = global.window_group;
+        if (group.get_children().includes(actor) && actor.get_previous_sibling() !== backdrop)
+          group.set_child_below_sibling(backdrop, actor);
+      }),
+    );
+  }
+
+  private updateTray() {
+    this.channel?.send({
+      surface: this.surface,
+      files: this.files,
+      texts: this.texts,
+      enabled: this.history.enabled,
+      history: this.history.items,
+    });
+  }
+
+  private receive(message: TrayMessage) {
+    if ('close' in message) this.close();
+    else if ('files' in message) {
+      this.files = mergeFiles([], message.files);
+      this.texts = [...new Set(message.texts.filter(validText))].slice(0, 32);
+      const count = this.files.length + this.texts.length;
+      this.fileLabel.text = count ? 'File tray  ·  ' + count : 'File tray';
+    } else if ('copy' in message && validText(message.copy)) copy(message.copy);
+    else if ('clear' in message) this.history.clear();
+    else if ('remove' in message) this.history.clear(message.remove);
+  }
+
+  place(visible: boolean, x: number, y: number, width: number) {
+    const resized = width !== this.rect.width;
+    this.rect = {x, y, width};
+    this.visible = visible;
+    this.life.cancel('open');
+    if (!visible || resized) this.closeTray();
+    if (visible && this.fileRow.visible) {
+      if (this.window) this.window.move_frame(false, x, y);
+      else this.life.after('open', 180, () => this.open());
+    }
+  }
+
+  private open() {
+    if (!this.visible || !this.fileRow.visible || this.tray) return;
+    const tray = (this.tray = new Lifetime());
+    try {
+      const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+      const channel = (this.channel = new TrayChannel(tray, (line) => {
+        if (line === null) {
+          this.closeTray();
+          return;
+        }
+        this.receive(JSON.parse(line));
+      }));
+      launcher.setenv('MIRAI_CHANNEL', channel.name, true);
+      launcher.setenv('MIRAI_TRAY_WIDTH', String(this.rect.width), true);
+      const {client, process, exclude} = launchTray(launcher, ['gjs', '-m', this.path + '/tray.js']);
+      channel.attach(process);
+      this.updateTray();
+      // A client finalized before its process exits can unmanage its window
+      // during a GC sweep in Mutter 46. Keep both together until disconnect.
+      const owner = {client, process};
+      process.wait_async(null, (_proc, result) => {
+        owner.process.wait_finish(result);
+        if (!tray.closed && this.tray === tray) this.closeTray();
+      });
+      const wm = global.window_manager;
+      tray.signal(
+        wm,
+        wm.connect('map', (_wm, actor: Meta.WindowActor) => {
+          const win = actor.get_meta_window();
+          // X11 also maps drag icons and tooltips belonging to this PID.
+          // Only the managed shelf may be positioned or raised.
+          if (
+            !win ||
+            win.is_override_redirect() ||
+            win.get_window_type() !== Meta.WindowType.NORMAL ||
+            win.get_client_type() !== clientType ||
+            !client.owns_window(win)
+          )
+            return;
+          this.window = win;
+          exclude(win);
+          win.make_above();
+          win.move_frame(false, this.rect.x, this.rect.y);
+          this.attachFrost(actor, tray);
+        }),
+      );
+    } catch (e) {
+      this.closeTray();
+      this.fileLabel.text = 'Reopen file shelf';
+      console.error(e);
+    }
+  }
+
+  private closeTray() {
+    this.tray?.close();
+    this.channel = undefined;
+    this.tray = undefined;
+    this.window = undefined;
+  }
+
+  destroy() {
+    this.life.close();
+    this.closeTray();
+    this.files = [];
+    this.texts = [];
+    this.history.destroy();
+    this.actor.destroy();
+  }
+}

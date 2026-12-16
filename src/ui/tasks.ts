@@ -1,0 +1,321 @@
+import GLib from 'gi://GLib';
+import St from 'gi://St';
+import {
+  calendarDays,
+  clock,
+  colors,
+  day,
+  onDay,
+  parseDate,
+  reorder,
+  shift,
+  sortedTasks,
+  taskError,
+  type Task,
+  type CalendarEvent,
+} from '../core/agenda';
+import type {Planner} from '../core/planner';
+import {
+  action,
+  button,
+  center,
+  entry,
+  iconButton,
+  label,
+  listButton,
+  row,
+  scrollable,
+  segments,
+  singleLine,
+  space,
+  stack,
+} from './widgets';
+
+export function eventRow(event: CalendarEvent) {
+  const time = event.allDay ? 'All day' : clock(new Date(event.start)) + ' – ' + clock(new Date(event.end));
+  const title = label(event.title, 'mirai-label', true);
+  title.x_expand = true;
+  const line = row(title, label(time, 'mirai-muted'));
+  line.add_style_class_name('mirai-event');
+  return line;
+}
+
+export class Tasks {
+  readonly actor = stack();
+  private selected = new Date();
+  private month = false;
+  private editing = false;
+  private highlighted?: string;
+  private error = '';
+
+  constructor(
+    private planner: Planner,
+    private resize: () => void,
+    private focus: (entry?: St.Entry) => void,
+  ) {}
+
+  leave() {
+    this.editing = false;
+  }
+
+  open(date?: string, id?: string) {
+    if (date) {
+      this.selected = parseDate(date) ?? new Date();
+      this.editing = false;
+    }
+    this.highlighted = id;
+    this.draw();
+  }
+
+  private items() {
+    return sortedTasks(
+      this.planner.tasks,
+      day(this.selected),
+      this.planner.settings.get_boolean('manual-order'),
+    );
+  }
+
+  private save(tasks: Task[]) {
+    if (!this.planner.storeTasks(tasks)) {
+      this.error = 'Storage full. Remove completed tasks before adding more.';
+      return false;
+    }
+    this.error = '';
+    this.editing = false;
+    this.draw();
+    return true;
+  }
+
+  private edit(task?: Task) {
+    this.editing = true;
+    const draft: Task = task
+      ? {...task}
+      : {
+          id: GLib.uuid_string_random(),
+          date: day(this.selected),
+          title: '',
+          start: '',
+          end: '',
+          color: 0,
+          done: false,
+        };
+    this.actor.destroy_all_children();
+    const title = entry('Task title', draft.title, 220);
+    const date = entry('YYYY-MM-DD', draft.date, 10);
+    const start = entry('Start', draft.start, 5);
+    const end = entry('End', draft.end, 5);
+    const error = label('', 'mirai-error', true);
+    error.visible = false;
+    for (const field of [title, date, start, end]) {
+      field.clutter_text.connect('text-changed', () => {
+        if (!error.visible) return;
+        error.visible = false;
+        this.resize();
+      });
+    }
+    const swatches = row();
+    const pick = (index: number) => {
+      draft.color = index;
+      swatches.get_children().forEach((item, i) => {
+        (item as St.Button).style = 'background-color: ' + colors[i] + ';';
+        (item as St.Button).label = i === index ? '✓' : '';
+      });
+    };
+    colors.forEach((_, i) => swatches.add_child(button('Color ' + (i + 1), () => pick(i), 'mirai-swatch')));
+    pick(draft.color);
+    const commit = () => {
+      Object.assign(draft, {
+        title: title.text.trim(),
+        date: date.text.trim(),
+        start: start.text.trim(),
+        end: end.text.trim(),
+      });
+      delete draft.snooze;
+      error.text = taskError(draft);
+      if (!error.text) {
+        this.selected = parseDate(draft.date)!;
+        const next = task
+          ? this.planner.tasks.map((t) => (t.id === draft.id ? draft : t))
+          : [...this.planner.tasks, draft];
+        if (this.save(next)) return;
+        error.text = this.error;
+      }
+      error.visible = true;
+      this.resize();
+    };
+    title.clutter_text.connect('activate', commit);
+    this.actor.add_child(
+      row(
+        label(task ? 'Edit task' : 'New task', 'mirai-title'),
+        space(),
+        action('Cancel', () => {
+          this.editing = false;
+          this.draw();
+        }),
+      ),
+    );
+    this.actor.add_child(title);
+    this.actor.add_child(row(date, start, end));
+    this.actor.add_child(
+      label('Times are optional. Use 24-hour time, for example 09:30.', 'mirai-caption', true),
+    );
+    this.actor.add_child(error);
+    this.actor.add_child(row(swatches, space(), action('Save', commit, 'mirai-primary')));
+    this.resize();
+    this.focus(title);
+  }
+
+  private taskRow(task: Task, index: number, items: Task[]) {
+    const set = (next: Task) => this.save(this.planner.tasks.map((t) => (task.id === t.id ? next : t)));
+    const mark = iconButton(
+      task.done ? 'Mark incomplete' : 'Complete task',
+      task.done ? 'checkbox-checked-symbolic' : 'checkbox-symbolic',
+      () => set({...task, done: !task.done, snooze: undefined}),
+    );
+    mark.style = 'color: ' + colors[task.color] + ';';
+    const title = singleLine(task.title, task.done ? 'mirai-muted' : 'mirai-label');
+    const body = stack('mirai-copy');
+    body.add_child(title);
+    if (task.start || task.snooze)
+      body.add_child(
+        label(
+          task.snooze && task.snooze > Date.now()
+            ? 'Snoozed to ' + clock(new Date(task.snooze))
+            : task.start + (task.end ? ' – ' + task.end : ''),
+          'mirai-caption',
+        ),
+      );
+    const edit = listButton('Edit ' + task.title, () => this.edit(task), body);
+    const controls = row(mark, edit);
+    if ((!task.done && task.start) || task.id === this.highlighted)
+      controls.add_child(
+        iconButton('Snooze 10 minutes', 'alarm-symbolic', () =>
+          set({...task, snooze: Math.floor(Date.now() / 60000) * 60000 + 600000}),
+        ),
+      );
+    const move = (delta: number) => {
+      const remaining = this.planner.tasks.filter((t) => t.date !== task.date);
+      if (this.planner.storeTasks([...remaining, ...reorder(items, index, index + delta)])) {
+        this.planner.settings.set_boolean('manual-order', true);
+        this.draw();
+      }
+    };
+    if (index > 0) controls.add_child(iconButton('Move up', 'pan-up-symbolic', () => move(-1)));
+    if (index < items.length - 1)
+      controls.add_child(iconButton('Move down', 'pan-down-symbolic', () => move(1)));
+    controls.add_child(
+      iconButton('Remove task', 'edit-delete-symbolic', () =>
+        this.save(this.planner.tasks.filter((t) => t.id !== task.id)),
+      ),
+    );
+    controls.add_style_class_name('mirai-task');
+    if (task.id === this.highlighted) controls.add_style_class_name('mirai-highlight');
+    return controls;
+  }
+
+  private calendar() {
+    const move = (n: number) => {
+      this.selected = this.month
+        ? new Date(this.selected.getFullYear(), this.selected.getMonth() + n, 1, 12)
+        : shift(this.selected, 7 * n);
+      this.draw();
+    };
+    const title = this.selected.toLocaleDateString(undefined, {month: 'long', year: 'numeric'});
+    const modes = segments(
+      ['Week', 'Month'],
+      (month) => {
+        this.month = month;
+        this.draw();
+      },
+      this.month,
+    );
+    const header = row(
+      listButton(
+        'Jump to today',
+        () => {
+          this.selected = new Date();
+          this.draw();
+        },
+        label(title, 'mirai-title'),
+      ),
+      iconButton('Previous', 'go-previous-symbolic', () => move(-1)),
+      iconButton('Next', 'go-next-symbolic', () => move(1)),
+      modes.actor,
+    );
+    this.actor.add_child(header);
+    const grid = stack(this.month ? 'mirai-calendar mirai-month' : 'mirai-calendar');
+    const days = calendarDays(this.selected, this.month);
+    const headings = row();
+    for (const date of days.slice(0, 7)) {
+      const name = label(date.toLocaleDateString(undefined, {weekday: 'short'}), 'mirai-weekday');
+      name.x_align = center;
+      const slot = new St.Bin({x_expand: true, width: 0});
+      slot.set_child(name);
+      headings.add_child(slot);
+    }
+    grid.add_child(headings);
+    let line = row();
+    for (const [i, date] of days.entries()) {
+      if (i % 7 === 0) {
+        if (i > 0) line = row();
+        grid.add_child(line);
+      }
+      const key = day(date);
+      const hasData =
+        this.planner.tasks.some((t) => t.date === key) || this.planner.events.some((e) => onDay(e, date));
+      const b = action(
+        String(date.getDate()),
+        () => {
+          this.selected = date;
+          this.highlighted = undefined;
+          this.draw();
+        },
+        'mirai-day',
+      );
+      b.accessible_name = date.toDateString();
+      b.width = 0;
+      b.x_expand = true;
+      b.checked = key === day(this.selected);
+      if (hasData) b.add_style_class_name('mirai-busy');
+      if (key === day(new Date())) b.add_style_class_name('mirai-now');
+      if (this.month && date.getMonth() !== this.selected.getMonth())
+        b.add_style_class_name('mirai-adjacent');
+      line.add_child(b);
+    }
+    this.actor.add_child(grid);
+  }
+
+  draw() {
+    if (this.editing) return;
+    this.focus();
+    this.actor.destroy_all_children();
+    const items = this.items();
+    this.calendar();
+    const settings = this.planner.settings;
+    const done = items.filter((t) => t.done).length;
+    const manual = settings.get_boolean('manual-order');
+    this.actor.add_child(
+      row(
+        label('Tasks', 'mirai-title'),
+        label(done + ' / ' + items.length, 'mirai-muted'),
+        space(),
+        action(manual ? 'Manual' : 'By time', () => {
+          settings.set_boolean('manual-order', !manual);
+          this.draw();
+        }),
+        action('Add task', () => this.edit(), 'mirai-primary'),
+      ),
+    );
+    const list = stack('mirai-list');
+    for (const e of this.planner.events.filter((e) => onDay(e, this.selected))) list.add_child(eventRow(e));
+    items.forEach((task, i) => list.add_child(this.taskRow(task, i, items)));
+    if (!list.get_n_children()) list.add_child(label('No tasks or events for this day.', 'mirai-muted', true));
+    if (this.error) list.add_child(label(this.error, 'mirai-error', true));
+    if (this.planner.calendarStatus) list.add_child(label(this.planner.calendarStatus, 'mirai-caption', true));
+    const agenda = scrollable(list, this.month ? 94 : 168);
+    // Keep the scrollbar out of the hit area of remove and snooze buttons.
+    agenda.overlay_scrollbars = false;
+    this.actor.add_child(agenda);
+    this.resize();
+  }
+}

@@ -1,0 +1,198 @@
+import type {CalendarEvent} from './agenda';
+import {Lifetime} from './lifetime';
+import {lyricIndex, parseLyrics, type Lyric} from './lyrics';
+import type {Media} from './mpris';
+import {widgetPair} from './pages';
+import type {Planner} from './planner';
+import {checkRelease, transform} from './process';
+import {forecast, type Weather} from './weather';
+import {calendarLink, Web, WebError} from './web';
+
+const halfHour = 1800000;
+export type Lyrics = {lines: Lyric[]; index: number; status: string};
+const empty = (): Lyrics => ({lines: [], index: -1, status: ''});
+
+export class Services {
+  readonly life = new Lifetime();
+  readonly web = new Web();
+  lyrics = empty();
+  weather?: Weather;
+  weatherStatus = '';
+  private weatherKey = '';
+  private weatherUntil = 0;
+  private song = '';
+  private position = 0;
+  private announced = '';
+
+  constructor(
+    private planner: Planner,
+    private path: string,
+    private changed: () => void,
+  ) {}
+
+  watchReleases(notify: (version: string) => void) {
+    this.life.cancel('release');
+    this.web.cancel('release');
+    if (!this.planner.settings.get_boolean('update-alerts')) return;
+    const check = () => {
+      this.life.after('release', 86400000, check);
+      void this.web.run(
+        'release',
+        checkRelease,
+        (version) => {
+          if (version && this.announced !== version) {
+            this.announced = version;
+            notify(version);
+          }
+        },
+        () => {
+          // A missing CLI, an offline session or an inaccessible repository
+          // should only be reported on an explicit check in Preferences.
+        },
+      );
+    };
+    this.life.after('release', 10000, check);
+  }
+
+  updateMedia(media?: Media) {
+    this.position = media?.position ?? 0;
+    const enabled = this.planner.settings.get_boolean('enable-lyrics');
+    const key =
+      enabled && media && media.track !== '/preview' && media.artist !== 'Unknown artist'
+        ? JSON.stringify([media.title, media.artist, Math.round(media.length)])
+        : '';
+    if (key === this.song) return this.advance();
+    this.song = key;
+    this.web.cancel('lyrics');
+    this.life.cancel('lyrics');
+    this.lyrics = empty();
+    if (!media || !key) return true;
+    const title = encodeURIComponent(media.title.slice(0, 320));
+    const artist = encodeURIComponent(media.artist.slice(0, 240));
+    const duration = Math.round(media.length);
+    this.lyrics.status = 'Looking for synced lyrics…';
+    this.life.after('lyrics', 450, () => {
+      void this.web.run(
+        'lyrics',
+        async (cancel) => {
+          const url = 'https://lrclib.net/api/search?track_name=' + title + '&artist_name=' + artist;
+          type Match = {
+            duration: number;
+            syncedLyrics?: string;
+            plainLyrics?: string;
+            instrumental?: boolean;
+          };
+          const data = JSON.parse(await this.web.get(url, cancel, {maxBytes: 2 * 1024 * 1024})) as Match[];
+          if (!Array.isArray(data)) throw new WebError('Lyrics unavailable.');
+          const matches = data
+            .filter((match) => !duration || Math.abs(match.duration - duration) <= 6)
+            .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration));
+          const match =
+            matches.find((m) => typeof m.syncedLyrics === 'string' && m.syncedLyrics) ?? matches[0];
+          return {
+            lines: parseLyrics(match?.syncedLyrics ?? ''),
+            plain: match?.plainLyrics?.slice(0, 12000),
+            instrumental: match?.instrumental,
+          };
+        },
+        (result) => {
+          this.lyrics.lines = result.lines;
+          this.lyrics.status = result.lines.length
+            ? ''
+            : result.instrumental
+              ? 'Instrumental'
+              : result.plain || 'No synced lyrics found on LRCLIB.';
+          this.advance();
+          this.changed();
+        },
+        (message) => {
+          this.lyrics.status = message;
+          this.changed();
+        },
+      );
+    });
+    return true;
+  }
+
+  private advance() {
+    const index = lyricIndex(this.lyrics.lines, this.position);
+    if (index === this.lyrics.index) return false;
+    this.lyrics.index = index;
+    return true;
+  }
+
+  updateWeather() {
+    const s = this.planner.settings;
+    const active =
+      s.get_boolean('enable-weather') &&
+      s.get_boolean('enable-widgets') &&
+      widgetPair(s.get_string('widget-left'), s.get_string('widget-right')).includes('weather');
+    const {lat, lon} = this.planner.place;
+    const query = active ? 'lat=' + lat.toFixed(2) + '&lon=' + lon.toFixed(2) : '';
+    if (query === this.weatherKey && (!active || this.weatherUntil > Date.now())) return;
+    this.life.cancel('weather');
+    this.web.cancel('weather');
+    this.weatherKey = query;
+    this.weather = undefined;
+    this.weatherStatus = '';
+    if (!active) return;
+    this.weatherUntil = Date.now() + halfHour;
+    this.life.after('weather', 900, () => {
+      void this.web.run(
+        'weather',
+        async (cancel) => {
+          const url = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?' + query;
+          const result = forecast(JSON.parse(await this.web.get(url, cancel)));
+          if (!result) throw new WebError('No forecast for this location.');
+          return result;
+        },
+        (data) => {
+          this.weather = data;
+          this.changed();
+        },
+        (message) => {
+          this.weatherStatus = message;
+          this.changed();
+        },
+      );
+    });
+  }
+
+  updateCalendar(reset = true) {
+    const {settings} = this.planner;
+    this.life.cancel('calendar');
+    this.web.cancel('calendar');
+    if (reset) this.planner.events = [];
+    this.planner.calendarStatus = '';
+    if (!settings.get_boolean('enable-calendar') || !settings.get_boolean('enable-tasks')) return;
+    this.planner.calendarStatus = 'Updating Google Calendar…';
+    this.life.after('calendar', halfHour, () => this.updateCalendar(false));
+    void this.web.run(
+      'calendar',
+      async (cancel) => {
+        const url = await this.web.credential('calendar', cancel);
+        if (!url || !calendarLink(url)) throw new WebError('Add your Google Calendar link in Preferences.');
+        const data = await this.web.get(url, cancel, {maxBytes: 8 * 1024 * 1024});
+        const result = await transform(['gjs', '-m', this.path + '/calendar.js'], data, cancel);
+        const events = JSON.parse(result) as CalendarEvent[];
+        if (!Array.isArray(events)) throw new WebError('Could not read the calendar.');
+        return events;
+      },
+      (events) => {
+        this.planner.events = events;
+        this.planner.calendarStatus = '';
+        this.changed();
+      },
+      (message) => {
+        this.planner.calendarStatus = message;
+        this.changed();
+      },
+    );
+  }
+
+  destroy() {
+    this.life.close();
+    this.web.destroy();
+    this.lyrics = empty();
+  }
+}

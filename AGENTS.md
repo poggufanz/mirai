@@ -1,0 +1,23 @@
+# Mirai engineering
+
+- Fedora 45 Wayland, GNOME Shell / Mutter 51.2, GJS 1.90.2, Node 22.23.4, npm 10.9.9, Bun 1.4.5.
+- Install dependencies with `npm ci --ignore-scripts`. Offline use `npm ci --offline --ignore-scripts`.
+- Run `npm run typecheck`, `./scripts/test.sh`, `./scripts/build.sh`.
+- Run `./scripts/verify.sh --static` for offline checks after dependency installation.
+- Full installation and isolated nested verification use `./scripts/verify.sh`.
+- Nested only after building uses `./scripts/nested.sh`. The harness starts a temporary HOME, GSettings keyfile and D-Bus session.
+- Shell command inside that session is `gnome-shell --devkit --headless --virtual-monitor 1440x900@60 --no-x11 --force-animations`. Shell 51 dropped --nested.
+- Full verification uses Fedora Python with PyGObject and Pillow. Check `.verification/session/shell.log` and `.verification/views.png`.
+- Install/remove with `./scripts/install.sh` and `./scripts/uninstall.sh`.
+- Use `./scripts/debug-state.sh idle|media|expanded|volume|brightness|battery|notification|shelf|live`.
+- Use ES modules, namespace Main, Extension from shell/extensions/extension.js and ExtensionPreferences from Shell/Extensions/js/extensions/prefs.js.
+- Local Shell JS is embedded in the .gresource.shell_js_resources section of /usr/lib64/gnome-shell/libshell-51.so.
+- GI_TYPELIB_PATH and LD_LIBRARY_PATH for inspection are /usr/lib64/gnome-shell:/usr/lib64/mutter-51.
+- TypeScript 5.9.3 uses @girs/gnome-shell 51.0.1. Narrow private Shell types locally against the embedded JS.
+- Keep Main.panel.statusArea.dateMenu in its original container. Restore the native button, child translation and expansion on disable.
+- Check `.verification/panel.png` for the native date, 12-hour clock, weekday, seconds and the expanded player.
+- St.BoxLayout uses orientation. St.Bin and St.ScrollView support set_child.
+- layoutManager.addChrome/removeChrome track input. Use global.display in-fullscreen-changed and layoutManager.monitors[].inFullscreen.
+- GNOME 51 showAll, showOne and per-monitor show converge at _showOsdWindow. Restore overrides on disable.
+- Meta.WaylandClient.new_subprocess takes global.context, launcher, argv. Meta.Dnd offers enter, leave and position only.
+- Context7 MCP is preferred for library documentation when available. Resolve the library ID then query each concept separately.

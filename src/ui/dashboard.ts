@@ -1,0 +1,510 @@
+import St from 'gi://St';
+import Clutter from 'gi://Clutter';
+import {BarLevel} from 'resource:///org/gnome/shell/ui/barLevel.js';
+import {
+  calendarDays,
+  clock,
+  day,
+  daysBetween,
+  moon,
+  onDay,
+  parseDate,
+  shift,
+  sortedTasks,
+} from '../core/agenda';
+import {clamp} from '../core/format';
+import {activities, widgetPair, widgets, type Activity, type HubSection, type Widget} from '../core/pages';
+import type {Planner} from '../core/planner';
+import {worldClock, zoneTime} from '../core/prayer';
+import type {Power} from '../core/state';
+import type {Services} from '../core/services';
+import {eventRow} from './tasks';
+import type {Focus} from './focus';
+import {
+  action,
+  button,
+  center,
+  entry,
+  icon,
+  iconButton,
+  label,
+  listButton,
+  row,
+  singleLine,
+  scrollable,
+  space,
+  stack,
+} from './widgets';
+
+type Tile = {main: string; sub: string; icon: string; page?: Activity; more?: string};
+
+export class Dashboard {
+  readonly actor = stack('mirai-hub');
+  private controls = row();
+  private waterCard = stack('mirai-card mirai-control mirai-water');
+  private prayerCard = stack('mirai-card mirai-prayer');
+  private glance = row();
+  private overview = stack('mirai-today');
+  private detailView = stack();
+  private detail?: Widget;
+  private editing = false;
+  private section?: HubSection;
+
+  constructor(
+    private planner: Planner,
+    private services: Pick<Services, 'weather' | 'weatherStatus'>,
+    private pomodoro: Focus,
+    private open: (id: Activity, date?: string) => void,
+    private power: () => Power | undefined,
+    private resize: () => void,
+    private preferences: () => void,
+    private focus: (entry?: St.Entry) => void,
+  ) {
+    this.controls.add_child(this.pomodoro.actor);
+    this.controls.add_child(this.waterCard);
+    this.controls.add_style_class_name('mirai-pair');
+    this.glance.add_style_class_name('mirai-pair');
+    for (const actor of [this.controls, this.prayerCard, this.glance, this.overview, this.detailView])
+      this.actor.add_child(actor);
+  }
+
+  private enabled(id: Activity) {
+    return this.planner.settings.get_boolean('enable-' + activities[id].module);
+  }
+
+  show(section?: HubSection) {
+    this.editing = false;
+    this.section = section;
+    this.detail = undefined;
+    this.draw();
+    this.resize();
+  }
+
+  draw() {
+    if (this.section && !this.enabled(this.section)) {
+      if (this.editing) this.focus();
+      this.section = undefined;
+      this.editing = false;
+    }
+    if (this.editing) return;
+    if (this.detail && !this.enabled('widgets')) this.detail = undefined;
+    const now = new Date();
+    const prayerOpen = this.section === 'prayer';
+    const details = !!this.detail || this.section === 'today';
+    const timer = this.enabled('timer'),
+      water = this.enabled('water');
+    this.pomodoro.actor.visible = timer;
+    this.waterCard.visible = water;
+    this.controls.visible = !details && (timer || water);
+    this.prayerCard.visible = !details && this.enabled('prayer');
+    this.glance.visible = !details && !prayerOpen && this.enabled('widgets');
+    this.overview.visible = !details && !prayerOpen && this.enabled('today');
+    this.detailView.visible = details;
+    for (const actor of [this.waterCard, this.prayerCard, this.glance, this.overview, this.detailView])
+      actor.destroy_all_children();
+    for (const [card, key] of [
+      [this.pomodoro.actor, 'timer'],
+      [this.waterCard, 'water'],
+      [this.glance, 'widgets'],
+    ] as const) {
+      if (this.section === key) card.add_style_class_name('mirai-target');
+      else card.remove_style_class_name('mirai-target');
+    }
+    if (this.detail) return this.widgetDetails(this.detail, now);
+    if (this.section === 'today') return this.today(now);
+    if (timer) this.pomodoro.draw();
+    if (water) this.water(now);
+    if (this.prayerCard.visible) this.prayer(now, prayerOpen);
+    if (this.glance.visible) this.widgets(now);
+    if (this.overview.visible) this.todaySummary(now);
+  }
+
+  private tile(id: Widget, now: Date): Tile {
+    const {settings, place} = this.planner;
+    const daily = this.planner.getDaily(now);
+    const mins = (n: number) => (n >= 60 ? Math.floor(n / 60) + ' h ' + (n % 60) + ' min' : n + ' min');
+    switch (id) {
+      case 'water': {
+        const goal = settings.get_int('water-goal');
+        return {
+          main: daily.water + ' ml',
+          sub: Math.round((daily.water * 100) / goal) + '% of ' + goal + ' ml',
+          icon: 'weather-showers-symbolic',
+          page: 'water',
+        };
+      }
+      case 'tasks': {
+        const week = calendarDays(now, false).map(day);
+        const tasks = this.planner.tasks.filter((t) => week.includes(t.date));
+        const count = tasks.filter((t) => !t.done && t.date === day(now)).length;
+        const upcoming = sortedTasks(tasks, day(now), false).find((t) => !t.done);
+        return {
+          main: count + ' today',
+          sub: upcoming
+            ? (upcoming.start ? upcoming.start + '  ' : '') + upcoming.title
+            : tasks.filter((t) => t.done).length + ' completed this week',
+          icon: 'view-list-symbolic',
+          page: 'tasks',
+        };
+      }
+      case 'prayer': {
+        const next = this.planner.prayer(now).next;
+        return {
+          main: next ? next.name + '  ' + zoneTime(next.at, place.zone) : '—',
+          sub: place.name + (next ? ' · in ' + mins(Math.ceil((+next.at - +now) / 60000)) : ''),
+          icon: 'weather-clear-night-symbolic',
+          page: 'prayer',
+        };
+      }
+      case 'timer':
+        return {
+          main: mins(daily.minutes),
+          sub: daily.sessions + ' sessions today',
+          icon: 'alarm-symbolic',
+          page: 'timer',
+        };
+      case 'battery': {
+        const battery = this.power();
+        if (!battery) return {main: 'AC power', sub: 'No battery detected', icon: 'battery-missing-symbolic'};
+        const status =
+          battery.state === 1 ? 'Charging' : battery.state === 4 ? 'Fully charged' : 'On battery';
+        return {
+          main: battery.percent + '%',
+          sub: status,
+          icon: 'battery-good-symbolic',
+          more: battery.seconds
+            ? mins(Math.ceil(battery.seconds / 60)) + (battery.state === 1 ? ' to full' : ' remaining')
+            : 'No time estimate available',
+        };
+      }
+      case 'world': {
+        const zones = ['world-zone-one', 'world-zone-two'].map((key) => settings.get_string(key));
+        return {
+          main: worldClock(now, zones[0]),
+          sub: worldClock(now, zones[1]),
+          icon: 'preferences-system-time-symbolic',
+          more: 'Local time  ' + clock(now) + '  ·  ' + Intl.DateTimeFormat().resolvedOptions().timeZone,
+        };
+      }
+      case 'moon': {
+        const phase = moon(now);
+        return {
+          main: phase.phase,
+          sub: phase.light + '% illuminated',
+          icon: 'weather-clear-night-symbolic',
+          more: phase.fullIn ? 'Full moon in about ' + phase.fullIn + ' days' : 'Full moon today',
+        };
+      }
+      case 'countdown': {
+        const raw = settings.get_string('countdown-date');
+        const date = raw ? parseDate(raw) : new Date(now.getFullYear() + 1, 0, 1);
+        const left = date ? daysBetween(now, date) : 0;
+        return {
+          main: !date
+            ? 'Invalid date'
+            : !left
+              ? 'Today'
+              : Math.abs(left) + (left < 0 ? ' days ago' : ' days'),
+          sub: settings.get_string('countdown-name'),
+          icon: 'x-office-calendar-symbolic',
+          more: date?.toLocaleDateString(undefined, {dateStyle: 'full'}) ?? 'Set a date in Preferences.',
+        };
+      }
+      case 'weather': {
+        const weather = this.services.weather;
+        return {
+          main: weather ? weather.degrees + '°C' : place.name,
+          sub: weather
+            ? weather.description + '  ·  ' + weather.high + '° / ' + weather.low + '°'
+            : settings.get_boolean('enable-weather')
+              ? this.services.weatherStatus || 'Getting forecast…'
+              : 'Enable weather in Preferences',
+          more:
+            place.name +
+            '  ·  MET Norway, CC BY 4.0' +
+            (weather ? '  ·  ' + clock(new Date(weather.time)) : ''),
+          icon: weather?.icon ?? 'weather-few-clouds-symbolic',
+        };
+      }
+    }
+  }
+
+  private widgetDetails(id: Widget, now: Date) {
+    const tile = this.tile(id, now);
+    const view = this.detailView;
+    view.add_child(
+      row(
+        iconButton('Back', 'go-previous-symbolic', () => this.show()),
+        label(widgets[id], 'mirai-title'),
+        space(),
+        icon(tile.icon, 20),
+      ),
+    );
+    const content = stack('mirai-card mirai-detail');
+    content.add_child(label(tile.main, 'mirai-tile-title', true));
+    content.add_child(label(tile.sub, 'mirai-label', true));
+    if (tile.more) content.add_child(label(tile.more, 'mirai-muted', true));
+    view.add_child(content);
+    view.add_child(row(space(), action('Widget settings', this.preferences, 'mirai-chip')));
+  }
+
+  private widgets(now: Date) {
+    const s = this.planner.settings;
+    const ids = widgetPair(s.get_string('widget-left'), s.get_string('widget-right'));
+    for (const id of ids) {
+      const tile = this.tile(id, now);
+      const b = button(
+        widgets[id],
+        () => {
+          if (tile.page && this.enabled(tile.page)) this.open(tile.page);
+          else {
+            this.detail = id;
+            this.draw();
+            this.resize();
+          }
+        },
+        'mirai-card mirai-tile',
+      );
+      b.width = 0;
+      b.x_expand = b.y_expand = true;
+      b.y_align = Clutter.ActorAlign.FILL;
+      const body = stack('mirai-tile-body');
+      const heading = row(icon(tile.icon, 14), label(widgets[id], 'mirai-caption'), space());
+      body.add_child(heading);
+      body.add_child(singleLine(tile.main, 'mirai-tile-title'));
+      body.add_child(singleLine(tile.sub, 'mirai-caption'));
+      b.set_child(body);
+      this.glance.add_child(b);
+    }
+  }
+
+  private todaySummary(now: Date) {
+    const note = this.planner.settings.get_string('note');
+    const tasks = this.enabled('tasks')
+      ? sortedTasks(this.planner.tasks, day(now), false).filter((t) => !t.done)
+      : [];
+    const event = this.planner.events.find((e) => e.end > +now && onDay(e, now));
+    const summary =
+      note ||
+      event?.title ||
+      tasks[0]?.title ||
+      this.planner.notifications[0]?.title ||
+      'No more events today';
+    const date = now.toLocaleDateString(undefined, {weekday: 'short', day: 'numeric', month: 'short'});
+    const contents = stack('mirai-tile-body');
+    contents.add_child(row(label('Today'), label(date, 'mirai-muted'), space()));
+    contents.add_child(singleLine(summary, 'mirai-muted'));
+    const link = listButton('Today', () => this.show('today'), row(contents, icon('go-next-symbolic', 14)));
+    const noteButton = iconButton('Note', 'document-edit-symbolic', () => this.note(), 'mirai-chip');
+    this.overview.add_child(row(link, noteButton));
+  }
+
+  private today(now: Date) {
+    const showTasks = this.enabled('tasks');
+    const end = shift(now, 7);
+    end.setHours(0, 0, 0, 0);
+    const tasksButton = action('Calendar', () => this.open('tasks', day(now)), 'mirai-chip');
+    tasksButton.visible = showTasks;
+    this.detailView.add_child(
+      row(
+        iconButton('Back', 'go-previous-symbolic', () => this.show()),
+        label('Today', 'mirai-title'),
+        space(),
+        tasksButton,
+        action('Note', () => this.note(), 'mirai-chip'),
+      ),
+    );
+    const list = stack('mirai-list');
+    const note = this.planner.settings.get_string('note');
+    if (note) list.add_child(label(note, 'mirai-note', true));
+    list.add_child(label('Next seven days', 'mirai-muted'));
+    const events = this.planner.events.filter((item) => item.end >= +now && item.start < +end);
+    const open = showTasks
+      ? this.planner.tasks.filter((t) => !t.done && t.date >= day(now) && t.date < day(end))
+      : [];
+    if (!events.length && !open.length) list.add_child(label('No upcoming tasks or events.', 'mirai-caption'));
+    for (let i = 0; i < 7; i++) {
+      const d = shift(now, i);
+      const key = day(d);
+      const tasks = sortedTasks(open, key, false);
+      const dayEvents = events.filter((e) => onDay(e, d));
+      if (!tasks.length && !dayEvents.length) continue;
+      const goto = () => this.open('tasks', key);
+      const date = d.toLocaleDateString(undefined, {weekday: 'long', month: 'short', day: 'numeric'});
+      list.add_child(listButton(date, goto, label(date, 'mirai-date'), 'mirai-day-link'));
+      for (const e of dayEvents) list.add_child(eventRow(e));
+      for (const task of tasks) {
+        const title = singleLine(task.title);
+        const line = row(title);
+        if (task.start) line.add_child(label(task.start, 'mirai-muted'));
+        list.add_child(listButton(task.title, goto, line, 'mirai-agenda-row'));
+      }
+    }
+    const clear = action('Clear', () => {
+      this.planner.notifications = [];
+      this.show('today');
+    });
+    clear.visible = this.planner.notifications.length > 0;
+    list.add_child(row(label('Recent notifications', 'mirai-muted'), space(), clear));
+    if (!this.planner.notifications.length) list.add_child(label('No recent notifications.', 'mirai-caption'));
+    for (const n of this.planner.notifications) {
+      const item = stack('mirai-message');
+      const title = label(n.title, 'mirai-label', true);
+      title.x_expand = true;
+      item.add_child(row(title, label(clock(n.date), 'mirai-caption')));
+      if (n.detail) item.add_child(label(n.detail, 'mirai-muted', true));
+      list.add_child(item);
+    }
+    this.detailView.add_child(scrollable(list, 264));
+  }
+
+  private note() {
+    this.show('today');
+    this.editing = true;
+    const s = this.planner.settings;
+    this.detailView.destroy_all_children();
+    const editor = entry('Write a note', s.get_string('note'), 3000);
+    editor.clutter_text.set_single_line_mode(false);
+    editor.clutter_text.set_line_wrap(true);
+    editor.add_style_class_name('mirai-note-editor');
+    const close = () => {
+      this.focus();
+      this.show('today');
+    };
+    this.detailView.add_child(
+      row(
+        label('Quick note', 'mirai-title'),
+        space(),
+        action('Cancel', close),
+        action(
+          'Save',
+          () => {
+            s.set_string('note', editor.text.trim());
+            close();
+          },
+          'mirai-primary',
+        ),
+      ),
+    );
+    this.detailView.add_child(editor);
+    this.resize();
+    this.focus(editor);
+  }
+
+  private water(now: Date) {
+    const s = this.planner.settings;
+    const current = this.planner.getDaily(now).water;
+    const goal = s.get_int('water-goal');
+    const glass = s.get_int('glass-size');
+    const record = (amount: number) => {
+      this.planner.logActivity(amount, 0);
+      this.draw();
+      this.resize();
+    };
+    const undo = iconButton('Undo drink', 'edit-undo-symbolic', () => record(-glass), 'mirai-small');
+    undo.reactive = undo.can_focus = current > 0;
+    undo.opacity = current ? 255 : 96;
+    const enabled = s.get_boolean('water-reminders');
+    const remind = iconButton(
+      enabled
+        ? 'Reminders every ' + s.get_int('water-interval') + ' min · Turn off'
+        : 'Turn on water reminders',
+      enabled ? 'preferences-system-notifications-symbolic' : 'notifications-disabled-symbolic',
+      () => s.set_boolean('water-reminders', !enabled),
+      'mirai-small',
+    );
+    remind.checked = enabled;
+    this.waterCard.add_child(
+      row(icon('weather-showers-symbolic', 15), label('Water'), space(), undo, remind),
+    );
+    const drink = action('+' + glass, () => record(glass), 'mirai-chip');
+    drink.accessible_name = 'Drink ' + glass + ' ml';
+    const value = label(current + ' ml', 'mirai-big');
+    this.waterCard.add_child(row(value, space(), drink));
+    const meter = new BarLevel({x_expand: true, y_align: center});
+    meter.add_style_class_name('mirai-water-meter');
+    meter.value = clamp(current / goal, 0, 1);
+    const status = current >= goal ? 'Goal reached' : 'of ' + goal + ' ml';
+    this.waterCard.add_child(row(meter, label(status, 'mirai-caption')));
+  }
+
+  private prayer(now: Date, expanded: boolean) {
+    const {today, next, progress, direction} = this.planner.prayer(now);
+    const {name, zone} = this.planner.place;
+    const time = next ? zoneTime(next.at, zone) : '—';
+    const remaining = next ? Math.ceil((+next.at - +now) / 60000) : 0;
+    const countdown =
+      remaining >= 60 ? Math.floor(remaining / 60) + ' h ' + (remaining % 60) + ' min' : remaining + ' min';
+    const title = next ? next.name + '  ' + time : 'Prayer times';
+    const sun = icon('weather-clear-symbolic', 16);
+    sun.add_style_class_name('mirai-solar');
+    const header = row(
+      sun,
+      label('Prayer'),
+      label(title, 'mirai-solar'),
+      space(),
+      label(next ? 'in ' + countdown : name, 'mirai-muted'),
+      icon(expanded ? 'pan-up-symbolic' : 'pan-down-symbolic', 15),
+    );
+    const toggle = listButton(
+      expanded ? 'Collapse Prayer' : 'Expand Prayer',
+      () => this.show(expanded ? undefined : 'prayer'),
+      header,
+      'mirai-prayer-toggle',
+    );
+    toggle.checked = expanded;
+    this.prayerCard.add_child(toggle);
+    if (!expanded) return;
+
+    const arc = new St.DrawingArea({style_class: 'mirai-arc', x_expand: true});
+    arc.accessible_name =
+      'Sunrise ' + zoneTime(today[1].at, zone) + ', sunset ' + zoneTime(today[4].at, zone);
+    arc.connect('repaint', (area) => {
+      const cr = area.get_context();
+      const [width, height] = area.get_surface_size();
+      const unit = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+      const point = (t: number) =>
+        [
+          9 * unit + (width - 18 * unit) * t,
+          height - 8 * unit - (height - 18 * unit) * 4 * t * (1 - t),
+        ] as const;
+      const elapsed = clamp(progress, 0, 1);
+      cr.setLineWidth(unit);
+      cr.moveTo(...point(0));
+      cr.lineTo(...point(1));
+      cr.setSourceRGBA(1, 1, 1, 0.12);
+      cr.stroke();
+      cr.setLineWidth(2 * unit);
+      for (const limit of [1, elapsed]) {
+        cr.moveTo(...point(0));
+        for (let i = 1; i <= 80; i++) cr.lineTo(...point((limit * i) / 80));
+        cr.setSourceRGBA(1, 0.82, 0.5, limit === 1 && elapsed < 1 ? 0.32 : 0.94);
+        cr.stroke();
+      }
+      cr.arc(...point(elapsed), 5 * unit, 0, 2 * Math.PI);
+      cr.setSourceRGBA(1, 0.82, 0.5, 1);
+      cr.fill();
+      cr.$dispose();
+    });
+    this.prayerCard.add_child(arc);
+    const times = row();
+    for (const prayer of today) {
+      const active = prayer === next;
+      const cell = stack('mirai-prayer-time');
+      cell.width = 0;
+      cell.add_child(label(prayer.name, active ? 'mirai-solar' : 'mirai-caption'));
+      cell.add_child(label(zoneTime(prayer.at, zone), active ? 'mirai-solar' : 'mirai-label'));
+      times.add_child(cell);
+    }
+    this.prayerCard.add_child(times);
+    const footer = row(
+      icon('find-location-symbolic', 13),
+      singleLine(name, 'mirai-muted'),
+      label(zone, 'mirai-muted'),
+      space(),
+      label('Qibla  ' + direction + '°', 'mirai-muted'),
+    );
+    footer.add_style_class_name('mirai-location');
+    this.prayerCard.add_child(footer);
+  }
+}

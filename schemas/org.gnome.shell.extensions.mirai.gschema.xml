@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.mirai" path="/org/gnome/shell/extensions/mirai/">
+    <key name="notch-width" type="i"><range min="80" max="420"/><default>112</default><summary>Minimum notch width</summary></key>
+    <key name="notch-scale" type="d"><range min="0.85" max="1.35"/><default>1.0</default><summary>Notch scale</summary></key>
+    <key name="corner-radius" type="i"><range min="0" max="16"/><default>10</default><summary>Bottom corner radius inside the panel</summary></key>
+    <key name="animation-speed" type="d"><range min="0.5" max="2.0"/><default>1.0</default><summary>Animation speed</summary></key>
+    <key name="enable-media" type="b"><default>true</default><summary>Enable media controls</summary></key>
+    <key name="enable-hud" type="b"><default>true</default><summary>Enable system HUD</summary></key>
+    <key name="enable-shelf" type="b"><default>true</default><summary>Enable file shelf</summary></key>
+    <key name="enable-timer" type="b"><default>true</default><summary>Enable focus timer</summary></key>
+    <key name="hide-fullscreen" type="b"><default>true</default><summary>Hide in fullscreen</summary></key>
+    <key name="debug-state" type="s"><default>'live'</default><summary>Verification state hook</summary></key>
+    <key name="enable-tasks" type="b"><default>true</default><summary>Tasks</summary></key>
+    <key name="enable-water" type="b"><default>true</default><summary>Water tracking</summary></key>
+    <key name="enable-prayer" type="b"><default>true</default><summary>Prayer times</summary></key>
+    <key name="enable-widgets" type="b"><default>true</default><summary>Hub widgets</summary></key>
+    <key name="enable-today" type="b"><default>true</default><summary>Today in Hub</summary></key>
+    <key name="enable-ask" type="b"><default>true</default><summary>Ask Mirai</summary></key>
+    <key name="enable-ocr" type="b"><default>true</default><summary>Offline text recognition</summary></key>
+    <key name="show-clock" type="b"><default>true</default><summary>Show the original clock</summary></key>
+    <key name="hover-expand" type="b"><default>true</default><summary>Open the selected tab on hover</summary></key>
+    <key name="task-reminders" type="b"><default>true</default><summary>Enable task reminders</summary></key>
+    <key name="notify-volume" type="b"><default>true</default><summary>Show volume changes</summary></key>
+    <key name="notify-brightness" type="b"><default>true</default><summary>Show brightness changes</summary></key>
+    <key name="notify-battery" type="b"><default>true</default><summary>Show power changes</summary></key>
+    <key name="notify-keyboard" type="b"><default>true</default><summary>Show Caps Lock and input source changes</summary></key>
+    <key name="notify-banners" type="b"><default>true</default><summary>Show simple GNOME notification banners</summary></key>
+    <key name="battery-saver" type="b"><default>true</default><summary>Reduce motion on battery</summary></key>
+    <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text in this session</summary></key>
+    <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>
+    <key name="compact-lyrics" type="b"><default>false</default><summary>Display the current lyric in the panel</summary></key>
+    <key name="water-reminders" type="b"><default>false</default><summary>Remind me to drink</summary></key>
+    <key name="prayer-reminders" type="b"><default>false</default><summary>Remind me before prayer</summary></key>
+    <key name="prayer-pause" type="b"><default>false</default><summary>Pause music at prayer time</summary></key>
+    <key name="hanafi" type="b"><default>false</default><summary>Use Hanafi Asr calculation</summary></key>
+    <key name="enable-calendar" type="b"><default>false</default><summary>Read Google Calendar</summary></key>
+    <key name="enable-weather" type="b"><default>false</default><summary>Get MET Norway weather</summary></key>
+    <key name="update-alerts" type="b"><default>false</default><summary>Check for private Mirai releases</summary></key>
+    <key name="manual-order" type="b"><default>false</default><summary>Keep tasks in their manual order</summary></key>
+    <key name="auto-start-break" type="b"><default>false</default><summary>Start breaks automatically</summary></key>
+    <key name="auto-start-focus" type="b"><default>false</default><summary>Start next focus automatically</summary></key>
+    <key name="hover-delay" type="i"><range min="100" max="1500"/><default>220</default><summary>Hover delay in milliseconds</summary></key>
+    <key name="focus-minutes" type="i"><range min="1" max="120"/><default>25</default><summary>Focus session length</summary></key>
+    <key name="break-minutes" type="i"><range min="1" max="60"/><default>5</default><summary>Short break length</summary></key>
+    <key name="long-break-minutes" type="i"><range min="1" max="90"/><default>15</default><summary>Long break length</summary></key>
+    <key name="round-length" type="i"><range min="1" max="12"/><default>4</default><summary>Sessions before a long break</summary></key>
+    <key name="water-goal" type="i"><range min="250" max="6000"/><default>2000</default><summary>Water goal in millilitres</summary></key>
+    <key name="glass-size" type="i"><range min="50" max="1000"/><default>250</default><summary>Serving size in millilitres</summary></key>
+    <key name="water-interval" type="i"><range min="10" max="240"/><default>60</default><summary>Water reminder interval in minutes</summary></key>
+    <key name="prayer-lead" type="i"><range min="0" max="60"/><default>5</default><summary>Minutes before prayer</summary></key>
+    <key name="calendar-lead" type="i"><range min="0" max="120"/><default>10</default><summary>Minutes before an event</summary></key>
+    <key name="history-size" type="i"><range min="5" max="100"/><default>20</default><summary>Clipboard items in memory</summary></key>
+    <key name="hud-duration" type="i"><range min="600" max="8000"/><default>1800</default><summary>System display duration in milliseconds</summary></key>
+    <key name="credential-revision" type="i"><range min="0" max="2147483647"/><default>0</default><summary>Refresh linked accounts</summary></key>
+    <key name="appearance" type="s"><default>'glass'</default><summary>Classic, floating or glass</summary></key>
+    <key name="status-ring" type="s"><default>'off'</default><summary>Ring indicator</summary></key>
+    <key name="widget-left" type="s"><default>'tasks'</default><summary>First widget</summary></key>
+    <key name="widget-right" type="s"><default>'moon'</default><summary>Second widget</summary></key>
+    <key name="countdown-name" type="s"><default>'New Year'</default><summary>Countdown name</summary></key>
+    <key name="countdown-date" type="s"><default>''</default><summary>Target date or the next New Year</summary></key>
+    <key name="world-zone-one" type="s"><default>'Europe/London'</default><summary>First world clock</summary></key>
+    <key name="world-zone-two" type="s"><default>'America/New_York'</default><summary>Second world clock</summary></key>
+    <key name="city" type="s"><default>'Jakarta'</default><summary>Selected city</summary></key>
+    <key name="city-zone" type="s"><default>'Asia/Jakarta'</default><summary>City time zone</summary></key>
+    <key name="prayer-method" type="s"><default>'auto'</default><summary>Calculation method</summary></key>
+    <key name="tasks" type="s"><default>'[]'</default><summary>Local tasks</summary></key>
+    <key name="daily-log" type="s"><default>'{}'</default><summary>Water and focus history</summary></key>
+    <key name="note" type="s"><default>''</default><summary>Personal note</summary></key>
+    <key name="translate-to" type="s"><default>'Indonesian'</default><summary>Translation language</summary></key>
+    <key name="gemini-model" type="s"><default>'gemini-flash-latest'</default><summary>Gemini model</summary></key>
+    <key name="gemini-provider" type="s"><default>'studio'</default><summary>Gemini API provider</summary></key>
+    <key name="ocr-language" type="s"><default>'eng'</default><summary>Tesseract language code</summary></key>
+    <key name="rates-cache" type="s"><default>''</default><summary>Public exchange rates</summary></key>
+    <key name="latitude" type="d"><range min="-89.9" max="89.9"/><default>-6.21</default><summary>Approximate latitude</summary></key>
+    <key name="longitude" type="d"><range min="-180" max="180"/><default>106.85</default><summary>Approximate longitude</summary></key>
+    <key name="hover-page" type="s"><default>'expanded'</default><summary>Preferred hover tab</summary></key>
+    <!-- Imported legacy navigation preferences have no effect on the five fixed tabs. -->
+    <key name="page-order" type="as"><default>[]</default><summary>Page order</summary></key>
+    <key name="hidden-pages" type="as"><default>[]</default><summary>Hidden navigation items</summary></key>
+    <key name="mirai-ask" type="as"><default>['&lt;Control&gt;&lt;Alt&gt;space']</default><summary>Ask Mirai keyboard shortcut</summary></key>
+    <key name="mirai-ocr" type="as"><default>['&lt;Control&gt;&lt;Alt&gt;&lt;Shift&gt;t']</default><summary>Read text from a screen region</summary></key>
+  </schema>
+</schemalist>

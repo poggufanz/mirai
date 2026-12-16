@@ -1,0 +1,846 @@
+import {column, motionAllowed} from './compat';
+import Shell from 'gi://Shell';
+import Meta from 'gi://Meta';
+import {Ask} from './ask';
+import {Ocr} from '../core/ocr';
+import {Services} from '../core/services';
+import {Planner, type Reminder} from '../core/planner';
+import {activities, available, pages, isPage, pageFor, type Destination} from '../core/pages';
+import {drawerBudget, drawerWidth, paint} from '../core/surface';
+import {Artwork} from './artwork';
+import {frostLayer, setFrost} from './frost';
+import {Navigation} from './navigation';
+import {Tasks} from './tasks';
+import {Focus} from './focus';
+import {Dashboard} from './dashboard';
+import St from 'gi://St';
+import Gio from 'gi://Gio';
+import Clutter from 'gi://Clutter';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {geometry, notchWidth} from '../core/format';
+import {Lifetime} from '../core/lifetime';
+import {normalizeState, view, type Tab, type Debug, type View} from '../core/state';
+import {MprisController, type Media} from '../core/mpris';
+import {meter, PowerMonitor, SystemController, type Hud} from '../core/system';
+import {action, copy, icon, label, row, scrollable, space, stack} from './widgets';
+import {MediaCard} from './media';
+import {DateBar} from './dateBar';
+import {QuickShelf} from './shelf';
+
+const demo: Media = {
+  title: 'Paper Sky',
+  artist: 'Lumen Coast',
+  playing: true,
+  position: 106,
+  length: 243,
+  art: '',
+  track: '/preview',
+  previous: false,
+  next: false,
+  toggle: false,
+  seekable: false,
+};
+
+function preview(state: Debug): Hud | undefined {
+  switch (state) {
+    case 'volume':
+      return meter(state, 0.68);
+    case 'brightness':
+      return meter(state, 0.82);
+    case 'battery':
+      return {
+        kind: state,
+        icon: 'battery-good-charging-symbolic',
+        title: 'Charging',
+        detail: '84%',
+        level: 0.84,
+      };
+    case 'notification':
+      return {
+        kind: state,
+        icon: 'mail-unread-symbolic',
+        title: 'Calendar',
+        detail: 'Design review starts in 10 minutes',
+      };
+    default:
+      return undefined;
+  }
+}
+
+export class Notch {
+  readonly actor = new St.Bin({
+    name: 'mirai-notch',
+    style_class: 'mirai-notch',
+    reactive: false,
+    visible: false,
+    clip_to_allocation: true,
+    track_hover: true,
+  });
+  private life = new Lifetime();
+  private content = new St.BoxLayout({
+    style_class: 'mirai-surface',
+    ...column,
+    x_expand: true,
+    x_align: Clutter.ActorAlign.FILL,
+    clip_to_allocation: true,
+  });
+  private surface = new St.Widget({layout_manager: new Clutter.BinLayout()});
+  private frost = frostLayer();
+  private panel = new St.BoxLayout({...column, style_class: 'mirai-panel'});
+  private grab?: Clutter.Grab;
+  private navigation: Navigation;
+  private planner: Planner;
+  private services: Services;
+  private artwork: Artwork;
+  private ask: Ask;
+  private preferences: () => void;
+  private ocr: Ocr;
+  private shortcuts = new Set<string>();
+  private playerCount = 0;
+  private tasks: Tasks;
+  private pomodoro: Focus;
+  private dashboard: Dashboard;
+  private power = new PowerMonitor(
+    (hud) => {
+      if (this.system) this.showSystem(hud);
+    },
+    () => this.refresh(),
+  );
+  private body = new St.BoxLayout({...column, x_expand: true});
+  private viewport = scrollable(this.body);
+  private reminders: (Reminder & {expires: number})[] = [];
+  private currentReminder?: Reminder;
+  private available(page: Tab) {
+    return available(page, (name) => this.settings.get_boolean('enable-' + name));
+  }
+
+  private get saving() {
+    return this.settings.get_boolean('battery-saver') && this.power.power?.state === 2;
+  }
+  private empty = stack('mirai-card mirai-detail');
+  private disabled = stack('mirai-card mirai-detail');
+  private disabledTitle = label('', 'mirai-title', true);
+  private player?: MprisController;
+  private system?: SystemController;
+  private media?: Media;
+  private readonly demo: Media;
+  private hud?: Hud;
+  private focus = '';
+  private tab: Tab | null = null;
+  private debug: Debug = 'live';
+  private pinned = false;
+  private hidden = false;
+  private last?: View;
+  private anchor?: number;
+  private resize = () => this.life.after('resize', 1, () => this.render());
+  private card = new MediaCard(
+    async (method, value) => {
+      if (this.debug === 'live') await this.player?.control(method, value);
+    },
+    () => this.player?.cycle(),
+    this.resize,
+  );
+  private bar = new DateBar(this.card, (target) =>
+    this.open(this.available(pageFor(target)) ? target : undefined),
+  );
+  private shelf: QuickShelf;
+  private theme = St.ThemeContext.get_for_stage(global.stage);
+
+  constructor(
+    private settings: Gio.Settings,
+    path: string,
+    preferences: () => void,
+  ) {
+    this.demo = {...demo, art: Gio.File.new_for_path(path + '/paper-sky.svg').get_uri()};
+    const prefs = (this.preferences = () => {
+      this.close();
+      preferences();
+    });
+    const {resize} = this;
+    this.shelf = new QuickShelf(
+      settings,
+      path,
+      () => this.startOcr(),
+      () => this.close(),
+      resize,
+    );
+    this.navigation = new Navigation(
+      (id) => this.open(id),
+      prefs,
+      () => this.close(),
+    );
+    this.planner = new Planner(
+      settings,
+      (reminder) => this.remind(reminder),
+      () => this.refresh(),
+      () => this.player?.pause(),
+    );
+    this.services = new Services(this.planner, path, () => this.refresh());
+    this.artwork = new Artwork(this.services.web, (cover) => this.card.artwork(cover), resize);
+    this.ask = new Ask(settings, this.services.web, resize, () => {
+      if (this.tab === 'ask') this.edit(this.ask.input);
+    });
+    this.ocr = new Ocr(path, (detail, result) => {
+      if (this.life.closed || !settings.get_boolean('enable-ocr') || this.locked) return;
+      if (result) {
+        copy(result);
+        this.shelf.recognized(result);
+      }
+      this.flash({
+        kind: 'notification',
+        title: 'Smart OCR',
+        detail,
+        icon: 'edit-copy-symbolic',
+        action: result && this.available('shelf') ? () => this.open('shelf') : undefined,
+      });
+    });
+    const edit = (entry?: St.Entry) => this.edit(entry);
+    this.tasks = new Tasks(this.planner, resize, edit);
+    this.pomodoro = new Focus(this.planner, (time, notice) => {
+      this.focus = time;
+      if (notice) this.remind({page: 'timer', title: 'Focus timer', detail: notice});
+      this.render();
+    });
+    this.dashboard = new Dashboard(
+      this.planner,
+      this.services,
+      this.pomodoro,
+      (id, date) => {
+        this.open(id);
+        if (id === 'tasks' && this.tab === 'tasks') this.tasks.open(date);
+      },
+      () => this.power.power,
+      resize,
+      prefs,
+      edit,
+    );
+    this.empty.add_child(row(icon('audio-x-generic-symbolic', 18), label('Nothing playing', 'mirai-title')));
+    this.empty.add_child(label('Start music or a podcast to control it here.', 'mirai-muted', true));
+    this.disabled.add_child(this.disabledTitle);
+    this.disabled.add_child(
+      row(
+        label('Choose activities in Preferences.', 'mirai-muted', true),
+        space(),
+        action('Preferences', prefs, 'mirai-chip'),
+      ),
+    );
+    this.surface.add_child(this.frost);
+    this.surface.add_child(this.content);
+    this.actor.set_child(this.surface);
+    this.panel.add_child(this.navigation.actor);
+    for (const actor of [
+      this.card.actor,
+      this.empty,
+      this.shelf.actor,
+      this.disabled,
+      this.tasks.actor,
+      this.dashboard.actor,
+      this.ask.actor,
+    ])
+      this.body.add_child(actor);
+    this.panel.add_child(this.viewport);
+    this.content.add_child(this.panel);
+  }
+
+  private get locked() {
+    return (Main.sessionMode as typeof Main.sessionMode & {isLocked: boolean}).isLocked;
+  }
+
+  private startOcr() {
+    if (this.hidden || this.locked || !this.settings.get_boolean('enable-ocr')) return;
+    this.close();
+    this.life.cancel('hover');
+    void this.ocr.start(this.settings.get_string('ocr-language'));
+  }
+
+  private binding(name: string, enabled: boolean, action: () => void) {
+    if (enabled === this.shortcuts.has(name)) return;
+    if (enabled) {
+      Main.wm.addKeybinding(name, this.settings, Meta.KeyBindingFlags.NONE, Shell.ActionMode.NORMAL, action);
+      this.shortcuts.add(name);
+    } else {
+      Main.wm.removeKeybinding(name);
+      this.shortcuts.delete(name);
+    }
+  }
+
+  private edit(entry?: St.Entry) {
+    this.life.cancel('focus-entry');
+    if (!entry) {
+      if (this.grab) Main.popModal(this.grab);
+      this.grab = undefined;
+      return;
+    }
+    if (this.hidden || !this.actor.mapped) return;
+    this.pinned = true;
+    this.grab ??= Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
+    // Wait until Clutter has allocated the editor and its input method has a cursor rectangle.
+    this.life.after('focus-entry', 35, () => {
+      if (this.grab && entry.mapped) entry.clutter_text.grab_key_focus();
+    });
+  }
+
+  private refresh() {
+    if (this.life.closed) return;
+    this.services.updateWeather();
+    if (this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
+    if (this.tab === 'hub') this.dashboard.draw();
+    this.render();
+  }
+
+  private showSystem(h: Hud) {
+    const key = h.kind === 'notification' ? 'banners' : h.kind;
+    if (!this.settings.get_boolean('notify-' + key)) return false;
+    if (h.activate) this.planner.record(h.title, h.detail);
+    return this.flash(h);
+  }
+
+  private remind(item: Reminder) {
+    this.planner.record(item.title, item.detail);
+    this.reminders.push({...item, expires: Date.now() + 15 * 60000});
+    if (this.reminders.length > 10) this.reminders.shift();
+    this.presentReminder();
+  }
+
+  private relevant(item: Reminder) {
+    return this.settings.get_boolean('enable-' + activities[item.page].module) && (item.current?.() ?? true);
+  }
+
+  private presentReminder() {
+    if (this.tab || this.hidden || this.hud || !this.reminders.length) return;
+    this.reminders = this.reminders.filter((item) => item.expires > Date.now() && this.relevant(item));
+    const item = this.reminders[0];
+    if (!item) return;
+    const action = () => {
+      this.open(item.page);
+      if (this.tab === 'tasks') this.tasks.open(item.date, item.id);
+    };
+    if (
+      this.flash({
+        kind: 'notification',
+        title: item.title,
+        detail: item.detail,
+        icon: activities[item.page].icon,
+        action,
+      })
+    )
+      this.currentReminder = this.reminders.shift();
+  }
+
+  start() {
+    Main.layoutManager.addChrome(this.actor, {trackFullscreen: false, affectsStruts: false});
+    this.life.own(() => Main.layoutManager.removeChrome(this.actor));
+    const sync = () => this.syncVisibility();
+    const layout = Main.layoutManager as typeof Main.layoutManager & {
+      connect(signal: 'monitors-changed', callback: () => void): number;
+    };
+    this.life.signal(
+      layout,
+      layout.connect('monitors-changed', () => {
+        this.anchor = undefined;
+        sync();
+      }),
+    );
+    this.life.signal(global.display, global.display.connect('in-fullscreen-changed', sync));
+    this.life.signal(layout.panelBox, layout.panelBox.connect('notify::height', sync));
+    this.life.signal(Main.messageTray, Main.messageTray.connect('notify::visible', sync));
+    this.life.signal(this.theme, this.theme.connect('notify::scale-factor', sync));
+    this.life.signal(Main.overview, Main.overview.connect('showing', sync));
+    this.life.signal(
+      Main.overview,
+      Main.overview.connect('hidden', () => {
+        sync();
+        // The panel clock remains mapped in the overview and may already have the pointer.
+        if (this.hovered) this.onHover();
+      }),
+    );
+    for (const key of ['enable-animations', 'reduced-motion'] as const) {
+      const st = St.Settings.get();
+      if (key === 'reduced-motion' && !St.ReducedMotion) continue;
+      this.life.signal(
+        st,
+        st.connect(`notify::${key}`, () => this.render()),
+      );
+    }
+    this.life.signal(
+      this.settings,
+      this.settings.connect('changed', (_s, key) => this.configure(key)),
+    );
+    const hover = () => this.onHover();
+    this.actor.connect('notify::hover', hover);
+    this.bar.mount(sync, hover, () => this.align());
+    for (const area of [this.bar.host, this.actor])
+      area.connect('scroll-event', (_a, event) =>
+        this.hidden || this.hud ? Clutter.EVENT_PROPAGATE : this.navigation.scroll(this.tab, event),
+      );
+    // A modal editing grab changes the capture root from the stage to the drawer.
+    // Listen on both, dispatching only from the current root.
+    const handle = (e: Clutter.Event) => {
+      if (!this.tab || this.hidden) return Clutter.EVENT_PROPAGATE;
+      if (e.type() === Clutter.EventType.KEY_PRESS && e.get_key_symbol() === Clutter.KEY_Escape) {
+        this.close();
+        return Clutter.EVENT_STOP;
+      }
+      if (e.type() === Clutter.EventType.KEY_PRESS && this.tab === 'ask' && this.grab && this.ask.key(e))
+        return Clutter.EVENT_STOP;
+      if (
+        e.type() === Clutter.EventType.KEY_PRESS &&
+        this.hovered &&
+        !(global.stage.key_focus instanceof Clutter.Text)
+      ) {
+        const key = e.get_key_symbol();
+        if (key === Clutter.KEY_Left || key === Clutter.KEY_Right) {
+          this.navigation.step(this.tab, key === Clutter.KEY_Left ? -1 : 1);
+          return Clutter.EVENT_STOP;
+        }
+      }
+      if (e.type() === Clutter.EventType.BUTTON_PRESS && this.tab !== 'shelf') {
+        if (!this.hovered) this.close();
+        else this.pinned = true;
+      }
+      return Clutter.EVENT_PROPAGATE;
+    };
+    this.actor.connect('captured-event', (_actor, e) => (this.grab ? handle(e) : Clutter.EVENT_PROPAGATE));
+    this.life.signal(
+      global.stage,
+      global.stage.connect('captured-event', (_stage, e) =>
+        this.grab ? Clutter.EVENT_PROPAGATE : handle(e),
+      ),
+    );
+    this.configure('debug-state');
+    this.power.start();
+    this.planner.start();
+    this.services.updateWeather();
+    this.services.updateCalendar();
+    this.watchReleases();
+  }
+
+  private watchReleases() {
+    this.services.watchReleases((version) => {
+      const title = 'Mirai ' + version;
+      if (
+        !this.flash({
+          kind: 'notification',
+          icon: 'software-update-available-symbolic',
+          title,
+          detail: 'Update available',
+          action: this.preferences,
+        })
+      )
+        Main.notify(title, 'An update is available under Mirai Preferences.');
+    });
+  }
+
+  private onHover() {
+    this.life.cancel('hover');
+    if (this.hidden || this.debug !== 'live' || this.pinned || this.hud) return;
+    if (!this.hovered) this.life.after('hover', 350, () => this.close());
+    else if (!this.tab && this.settings.get_boolean('hover-expand'))
+      this.life.after('hover', this.settings.get_int('hover-delay'), () => this.open(undefined, false));
+  }
+
+  private get hovered() {
+    return this.actor.hover || this.bar.host.hover;
+  }
+
+  private configure(key: string) {
+    const enabled = (name: string) => this.settings.get_boolean('enable-' + name);
+    this.planner.configure(key);
+    if (key === 'update-alerts') this.watchReleases();
+    if (['enable-calendar', 'enable-tasks', 'credential-revision'].includes(key))
+      this.services.updateCalendar();
+    if (
+      ['widget-left', 'widget-right', 'enable-weather', 'enable-widgets', 'latitude', 'longitude'].includes(
+        key,
+      )
+    )
+      this.services.updateWeather();
+    if (key === 'enable-lyrics') this.services.updateMedia(this.media);
+    if (this.currentReminder && !this.relevant(this.currentReminder)) this.clearHud();
+    if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'rates-cache') return;
+    if (key === 'gemini-provider' || key === 'credential-revision') this.ask.reset();
+    this.binding('mirai-ask', enabled('ask'), () => {
+      if (!this.hidden && !this.locked) this.open('ask');
+    });
+    this.binding('mirai-ocr', enabled('ocr'), () => this.startOcr());
+    if (!enabled('ocr')) this.ocr.cancel();
+    if (!enabled('ask')) this.ask.reset();
+    this.shelf.configure();
+    this.pomodoro.configure(key);
+    if (!enabled('timer')) this.focus = '';
+    if (enabled('media') && !this.player) {
+      this.player = new MprisController((data) => {
+        const count = this.player?.count ?? 0;
+        const lyric = this.services.updateMedia(data);
+        const updated =
+          lyric ||
+          count !== this.playerCount ||
+          this.media?.title !== data?.title ||
+          this.media?.artist !== data?.artist ||
+          this.media?.art !== data?.art ||
+          this.media?.track !== data?.track;
+        this.playerCount = count;
+        this.media = data;
+        if (this.debug !== 'live') return;
+        if (updated || !data) this.render();
+        else {
+          this.card.update(data);
+          this.card.animate(data.playing, this.card.waves.visible && !this.hidden && !this.saving);
+        }
+      });
+      this.player.start();
+    } else if (!enabled('media')) {
+      this.player?.stop();
+      this.player = this.media = undefined;
+      this.services.updateMedia();
+    }
+    if (enabled('hud') && !this.system) {
+      this.system = new SystemController(
+        (h) => this.showSystem(h),
+        () => {
+          if (this.hud?.activate) this.clearHud();
+        },
+      );
+      this.system.start();
+    } else if (!enabled('hud') && this.system) {
+      this.system?.stop();
+      this.system = undefined;
+      if (!this.hud?.action) this.clearHud();
+    }
+    if (key === 'debug-state') {
+      this.system?.releaseBanner();
+      this.debug = normalizeState(this.settings.get_string(key));
+      this.life.cancel('hover');
+      this.life.cancel('hud');
+      this.hud = undefined;
+      this.currentReminder = undefined;
+      this.tab = null;
+      this.pinned = false;
+    }
+    if (this.tab && !this.available(this.tab)) {
+      this.edit();
+      this.tasks.leave();
+    }
+    if (this.tab && key !== 'debug-state') this.refresh();
+    this.syncVisibility();
+  }
+
+  private syncVisibility() {
+    // Leave room for actionable, critical or otherwise native banners.
+    const nativeBanner = Main.messageTray.visible && !this.hud?.activate;
+    const hide =
+      nativeBanner ||
+      this.bar.menu.isOpen ||
+      !Main.layoutManager.primaryMonitor ||
+      Main.overview.visible ||
+      (this.settings.get_boolean('hide-fullscreen') &&
+        Main.layoutManager.monitors.some((m) => m.inFullscreen));
+    this.bar.setFullscreen(!hide && !!Main.layoutManager.primaryMonitor?.inFullscreen);
+    if (hide !== this.hidden) {
+      this.anchor = undefined;
+      this.hidden = hide;
+      this.edit();
+      this.actor.remove_all_transitions();
+      this.actor.hide();
+      this.actor.reactive = false;
+      if (hide) {
+        this.ask.cancel();
+        this.ocr.cancel();
+        this.life.cancel('hover');
+        this.bar.hide();
+        this.system?.releaseBanner();
+        this.hud = undefined;
+        this.currentReminder = undefined;
+        if (!nativeBanner || !this.pinned) {
+          this.tab = null;
+          this.pinned = false;
+        }
+      }
+    }
+    this.render();
+    if (!hide) this.presentReminder();
+  }
+
+  private open(target?: Destination, pin = true) {
+    this.life.cancel('hover');
+    this.pinned = pin;
+    this.life.cancel('hud');
+    this.hud = undefined;
+    this.currentReminder = undefined;
+    this.debug = 'live';
+    const preferred = this.settings.get_string('hover-page');
+    const fallback =
+      isPage(preferred) && this.available(preferred)
+        ? preferred
+        : (this.navigation.order.find((id) => this.available(id)) ?? 'hub');
+    this.tab = target ? pageFor(target) : fallback;
+    if (this.tab === 'hub') {
+      this.edit();
+      this.dashboard.show(target && !isPage(target) ? target : undefined);
+    }
+    if (this.tab === 'shelf') this.pinned = true;
+    this.render();
+    if (pin && this.tab === 'ask' && this.available('ask')) this.edit(this.ask.input);
+  }
+
+  private close() {
+    this.life.cancel('hover');
+    this.debug = 'live';
+    this.pinned = false;
+    this.tab = null;
+    this.render();
+    this.presentReminder();
+  }
+
+  private flash(h: Hud) {
+    if (this.hidden || this.debug !== 'live' || this.tab || this.life.closed || this.locked) return false;
+    if (this.hud?.activate || this.hud?.action) return false;
+    this.life.cancel('hover');
+    this.life.cancel('hud');
+    this.hud = h;
+    this.render();
+    if (!h.activate)
+      this.life.after(
+        'hud',
+        h.action ? 6000 : h.kind === 'notification' ? 3500 : this.settings.get_int('hud-duration'),
+        () => this.clearHud(),
+      );
+    return true;
+  }
+
+  private clearHud() {
+    this.life.cancel('hud');
+    this.hud = undefined;
+    this.currentReminder = undefined;
+    if (!this.life.closed) {
+      this.render();
+      this.presentReminder();
+    }
+  }
+
+  private ms(duration: number) {
+    if (!motionAllowed()) return 0;
+    return Math.round((duration / this.settings.get_double('animation-speed')) * (this.saving ? 0.6 : 1));
+  }
+
+  private render() {
+    if (this.hidden) {
+      this.shelf.place(false, 0, 0, 0);
+      this.card.animate(false, false);
+      return;
+    }
+    const state = view({
+      debug: this.debug,
+      tab: this.tab,
+      hud: this.hud?.kind ?? null,
+      media: !!this.media,
+      focus: !!this.focus,
+    });
+    const changed = this.last !== state;
+    if (changed) {
+      if (this.last === 'ask') this.ask.cancel();
+      this.edit();
+      this.tasks.leave();
+    }
+    this.last = state;
+    const expanded = isPage(state);
+    const media = this.debug === 'media' || this.debug === 'expanded' ? this.demo : this.media;
+    const hud = preview(this.debug) ?? this.hud;
+    this.panel.visible = expanded;
+    const active = expanded && (this.available(state) || this.debug === 'expanded');
+    this.shelf.actor.visible = active && state === 'shelf';
+    this.ask.actor.visible = active && state === 'ask';
+    this.navigation.select(state);
+    this.tasks.actor.visible = active && state === 'tasks';
+    this.dashboard.actor.visible = active && state === 'hub';
+    if (changed && expanded) {
+      this.body.vadjustment.value = 0;
+      if (this.tasks.actor.visible) this.tasks.draw();
+    }
+    this.disabled.visible = expanded && !active;
+    if (expanded && !active) this.disabledTitle.text = pages[state].name + ' is off';
+    this.empty.visible = active && state === 'expanded' && !media;
+    this.card.actor.visible = active && state === 'expanded' && !!media;
+    this.artwork.update(media?.art ?? '');
+    const appearance = this.settings.get_string('appearance');
+    const lyrics = this.services.lyrics;
+    const compactLine =
+      state === 'media' && this.debug === 'live' && this.settings.get_boolean('compact-lyrics')
+        ? (lyrics.lines[lyrics.index]?.text ?? '')
+        : '';
+    this.bar.lyric(compactLine);
+    const ringMode = this.settings.get_string('status-ring');
+    const ring =
+      ringMode === 'water' && this.settings.get_boolean('enable-water')
+        ? this.planner.getDaily().water / this.settings.get_int('water-goal')
+        : ringMode === 'battery' && this.power.power && this.settings.get_boolean('enable-widgets')
+          ? this.power.power.percent / 100
+          : undefined;
+    this.bar.configure(this.settings.get_boolean('show-clock'), appearance);
+    this.bar.setActivity(
+      !!media,
+      state === 'focus' ? this.focus : '',
+      this.available('expanded'),
+      this.available('shelf'),
+      hud,
+      ring,
+      ringMode === 'water' ? 'water' : 'widgets',
+    );
+    if (media) {
+      this.card.update(media);
+      if (media === this.demo) this.card.lyrics({lines: [], index: -1, status: ''}, '', 0);
+      else this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount);
+    }
+    this.card.animate(!!media?.playing, this.card.waves.visible && !this.saving);
+    const tray = state === 'shelf' && this.settings.get_boolean('enable-shelf');
+    const glass = expanded && appearance === 'glass' && !this.saving;
+    const colors = paint(this.artwork.tint, glass);
+    const background =
+      'background-gradient-start: ' + colors.top + '; background-gradient-end: ' + colors.bottom + ';';
+    if (this.content.style !== background) this.content.style = background;
+    const surfaceClass = tray ? 'mirai-surface mirai-shelf' : 'mirai-surface';
+    if (this.content.style_class !== surfaceClass) this.content.style_class = surfaceClass;
+    this.shelf.setSurface(colors.bottom, glass && tray);
+    setFrost(this.frost, glass, tray);
+    this.layout(state, changed, tray);
+  }
+
+  private layout(state: View, changed: boolean, tray: boolean) {
+    const monitor = Main.layoutManager.primaryMonitor;
+    if (!monitor) return;
+    const factor = this.theme.scale_factor;
+    const scale = this.settings.get_double('notch-scale');
+    const minimum = this.settings.get_int('notch-width');
+    const side =
+      state === 'focus'
+        ? 62
+        : state === 'media'
+          ? this.bar.lyricWidth(factor)
+          : state === 'notification'
+            ? 170
+            : this.bar.hasHud
+              ? 116
+              : 44;
+    const target = this.panel.visible ? drawerWidth : minimum;
+    const clock = this.bar.date.get_preferred_width(-1)[1];
+    const requested = notchWidth(Math.max(minimum, target) * factor, clock, side * factor, scale);
+    const bounds = geometry(monitor.x, monitor.width, requested, scale);
+    const width = bounds.width;
+    // Keep the expansion centred on the clock when another extension shares panelCenter.
+    const x =
+      this.anchor === undefined || monitor.inFullscreen
+        ? bounds.x
+        : Math.round(this.anchor - (width * scale) / 2);
+    const y = monitor.y + Main.layoutManager.panelBox.height;
+    this.content.width = width;
+    this.actor.set_scale(scale, scale);
+    const duration = this.actor.width > 0 && motionAllowed() ? this.ms(changed ? 220 : 130) : 0;
+    if (this.panel.visible && !this.actor.visible && this.bar.host.mapped) {
+      const [left] = this.bar.host.get_transformed_position();
+      const [span] = this.bar.host.get_transformed_size();
+      this.actor.set_position(Math.round(left + (span - this.actor.width * scale) / 2), y);
+    }
+    this.bar.size(
+      width * scale,
+      factor,
+      duration,
+      !this.panel.visible,
+      this.settings.get_int('corner-radius'),
+    );
+    if (!this.panel.visible) {
+      // A collapsed notch has no surface, paint or input region below the panel.
+      this.edit();
+      this.actor.remove_all_transitions();
+      this.actor.hide();
+      this.actor.reactive = false;
+      this.actor.set_position(x, y);
+      this.actor.set_size(width, 0);
+      this.shelf.place(false, 0, 0, 0);
+      return;
+    }
+    this.actor.reactive = true;
+    // Resolve the theme on the mapped subtree. A blur effect cannot allocate a zero-height texture.
+    if (!this.actor.visible) this.actor.height = this.frost.visible ? 18 * factor : 1;
+    this.actor.show();
+    const budget = drawerBudget(monitor.height, Main.layoutManager.panelBox.height, factor, scale, tray);
+    // Measure chrome at the current font size instead of assuming a fixed header.
+    const overhead =
+      this.content.get_preferred_height(width)[1] -
+      this.viewport.get_preferred_height(width - 32 * factor)[1];
+    const maxHeight = Math.max(1, Math.floor((budget - overhead) / factor));
+    const limit = 'max-height: ' + maxHeight + 'px;';
+    if (this.viewport.style !== limit) this.viewport.style = limit;
+    const height = Math.min(budget, Math.ceil(this.content.get_preferred_height(width)[1]));
+    this.actor.ease({
+      x,
+      y,
+      width,
+      height,
+      duration,
+      mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+      onComplete: () => this.align(),
+    });
+    if (changed) {
+      this.body.remove_all_transitions();
+      this.body.opacity = duration ? 0 : 255;
+      this.body.ease({
+        opacity: 255,
+        duration: Math.round(duration * 0.8),
+        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+      });
+    }
+    this.shelf.place(
+      state === 'shelf',
+      x,
+      Math.round(y + height * scale),
+      Math.round((width * scale) / factor),
+    );
+  }
+
+  // The actual panel slot can shift with work area changes or other panel items.
+  private align() {
+    if (
+      this.life.closed ||
+      this.hidden ||
+      !this.bar.host.mapped ||
+      this.actor.get_transition('width') ||
+      this.actor.get_transition('x')
+    )
+      return;
+    const [left] = this.bar.host.get_transformed_position();
+    const [span] = this.bar.host.get_transformed_size();
+    this.anchor = left + span / 2;
+    if (!this.actor.visible) {
+      this.actor.x = Math.round(this.anchor - (this.actor.width * this.actor.scale_x) / 2);
+      return;
+    }
+    const [width, height] = this.actor.get_transformed_size();
+    const x = Math.round(this.anchor - width / 2);
+    if (this.actor.x === x) return;
+    this.actor.x = x;
+    const factor = this.theme.scale_factor;
+    this.shelf.place(this.last === 'shelf', x, Math.round(this.actor.y + height), Math.round(width / factor));
+  }
+
+  destroy() {
+    this.edit();
+    this.life.close();
+    for (const name of this.shortcuts) Main.wm.removeKeybinding(name);
+    this.shortcuts.clear();
+    this.ask.destroy();
+    this.ocr.cancel();
+    this.system?.stop();
+    this.player?.stop();
+    this.power.stop();
+    this.services.destroy();
+    this.planner.destroy();
+    this.pomodoro.destroy();
+    this.navigation.life.close();
+    this.actor.remove_all_transitions();
+    this.body.remove_all_transitions();
+    this.card.destroy();
+    this.bar.destroy();
+    this.shelf.destroy();
+    this.actor.destroy();
+  }
+}

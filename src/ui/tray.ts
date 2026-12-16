@@ -1,0 +1,349 @@
+// Only this client imports GTK. The owning Shell extension retains the data.
+import Gtk from 'gi://Gtk?version=4.0';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Pango from 'gi://Pango';
+import {address} from '../core/channel';
+import {drawerWidth, fallbackTint, paint, trayHeight} from '../core/surface';
+import {
+  mergeFiles,
+  remember,
+  removeFile,
+  selectFiles,
+  validText,
+  type ClipboardData,
+  type ShelfData,
+  type TrayMessage,
+} from '../core/files';
+
+const channel = GLib.getenv('MIRAI_CHANNEL');
+if (!channel) throw new Error('Mirai Shelf must be opened from the extension.');
+const connection = new Gio.SocketClient().connect(address(channel), null);
+const input = new Gio.DataInputStream({base_stream: connection.get_input_stream()});
+const line = input.read_line_utf8(null)[0];
+if (line === null) throw new Error('Mirai closed the Shelf connection.');
+const initial = JSON.parse(line) as ShelfData & ClipboardData;
+let files = mergeFiles([], initial.files);
+let {texts, history, enabled} = initial;
+let showingHistory = false;
+let selected = new Set<string>();
+let anchor = '';
+
+Gtk.init();
+const loop = new GLib.MainLoop(null, false);
+const width = Number(GLib.getenv('MIRAI_TRAY_WIDTH') ?? drawerWidth);
+const win = new Gtk.Window({
+  title: 'File shelf',
+  decorated: false,
+  resizable: false,
+  default_width: width,
+  default_height: trayHeight,
+});
+const css = new Gtk.CssProvider();
+let surface: string | undefined;
+function theme(color = paint(fallbackTint, true).bottom) {
+  if (color === surface) return;
+  surface = color;
+  css.load_from_string(`
+    window { background: transparent; color: #f4f6fb; }
+    .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 4px 16px 14px; }
+    .tray:drop(active) { box-shadow: inset 0 0 0 1px #b6cdff; }
+    .file, .drop-zone, entry {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 10px;
+      padding: 2px 6px;
+    }
+    .file:hover, button:hover { background: rgba(255,255,255,0.10); }
+    .file.selected, button:checked { background: rgba(182,205,255,0.18); color: #e2ebff; }
+    button { color: #d4e2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
+    .file { padding: 1px 6px; }
+    .file button { padding: 3px 6px; }
+    button:disabled { color: #939cae; }
+    entry { color: #f4f6fb; padding: 4px 10px; font-size: 13px; }
+    entry:focus-within { border-color: #b6cdff; }
+    .caption, entry placeholder, entry text placeholder { color: #c5cdd9; font-size: 12px; opacity: 1; }
+    .drop-zone { border: 1px dashed rgba(255,255,255,0.2); padding: 8px 12px; }
+  `);
+}
+theme(initial.surface);
+Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8, css_classes: ['tray']});
+win.set_child(box);
+const head = new Gtk.Box({spacing: 5});
+const caption = new Gtk.Label({
+  hexpand: true,
+  xalign: 0,
+  css_classes: ['caption'],
+  ellipsize: Pango.EllipsizeMode.END,
+});
+const switcher = new Gtk.Button({css_classes: ['flat']});
+const multi = new Gtk.ToggleButton({label: 'Select', css_classes: ['flat']});
+const clear = new Gtk.Button({label: 'Clear', css_classes: ['flat']});
+for (const item of [caption, switcher, multi, clear]) head.append(item);
+box.append(head);
+const list = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4});
+const scroll = new Gtk.ScrolledWindow({
+  child: list,
+  vexpand: true,
+  hscrollbar_policy: Gtk.PolicyType.NEVER,
+  overlay_scrolling: true,
+});
+box.append(scroll);
+const add = new Gtk.Box({spacing: 5});
+const editor = new Gtk.Entry({placeholder_text: 'Type or paste text', hexpand: true, max_length: 16384});
+const save = new Gtk.Button({
+  icon_name: 'list-add-symbolic',
+  tooltip_text: 'Add text card',
+  css_classes: ['flat'],
+});
+add.append(editor);
+add.append(save);
+box.append(add);
+
+function send(message: TrayMessage) {
+  try {
+    connection.get_output_stream().write_all(new TextEncoder().encode(JSON.stringify(message) + '\n'), null);
+  } catch {
+    loop.quit();
+  }
+}
+
+function resetSelection() {
+  selected.clear();
+  anchor = '';
+  multi.active = false;
+}
+
+function update() {
+  send({files, texts});
+  draw();
+}
+
+function showText(text: string) {
+  if (!validText(text)) {
+    caption.label = 'Plain text up to 16 KB';
+    return false;
+  }
+  if (texts.length >= 32 && !texts.includes(text)) {
+    caption.label = '32 text cards · Shelf full';
+    return false;
+  }
+  texts = remember(texts, text, 32);
+  showingHistory = false;
+  update();
+  return true;
+}
+
+function draw() {
+  switcher.visible = enabled;
+  switcher.label = showingHistory ? 'Shelf' : 'Clipboard';
+  multi.visible = !showingHistory;
+  multi.sensitive = files.length > 0;
+  add.visible = !showingHistory;
+  clear.label = selected.size ? 'Remove (' + selected.size + ')' : 'Clear';
+  clear.sensitive = (showingHistory ? history.length : texts.length + files.length) > 0;
+  caption.label = showingHistory
+    ? 'Recent text · ' + history.length
+    : selected.size
+      ? 'Drag to copy'
+      : files.length
+        ? files.length + (files.length === 1 ? ' file' : ' files') + ' · Drag to copy'
+        : 'Drop files or text';
+  while (list.get_first_child()) list.remove(list.get_first_child()!);
+  const items = showingHistory ? history : texts;
+  if (!items.length && (showingHistory || !files.length)) {
+    const zone = new Gtk.Box({spacing: 10, css_classes: ['drop-zone'], vexpand: true});
+    zone.append(
+      new Gtk.Image({
+        icon_name: showingHistory ? 'edit-paste-symbolic' : 'folder-drag-accept-symbolic',
+        pixel_size: 22,
+      }),
+    );
+    zone.append(
+      new Gtk.Label({
+        label: showingHistory ? 'Copied text will appear here' : 'Files stay in their original locations',
+        xalign: 0,
+        css_classes: ['caption'],
+        ellipsize: Pango.EllipsizeMode.END,
+      }),
+    );
+    list.append(zone);
+  }
+  if (!showingHistory) for (const uri of files) card(uri, true);
+  for (const text of items) card(text, false);
+}
+
+function card(value: string, file: boolean) {
+  const local = file ? Gio.File.new_for_uri(value) : undefined;
+  const row = new Gtk.Box({spacing: 8, css_classes: ['file']});
+  if (file && selected.has(value)) row.add_css_class('selected');
+  const label = new Gtk.Label({
+    label: local?.get_basename() ?? value.replace(/\s+/g, ' '),
+    hexpand: true,
+    xalign: 0,
+    ellipsize: Pango.EllipsizeMode.MIDDLE,
+    max_width_chars: 24,
+    tooltip_text: local?.get_parse_name() ?? value.slice(0, 320),
+  });
+  const remove = new Gtk.Button({
+    icon_name: 'window-close-symbolic',
+    tooltip_text: showingHistory ? 'Remove from history' : 'Remove from shelf',
+    css_classes: ['flat'],
+  });
+  remove.connect('clicked', () => {
+    if (showingHistory) {
+      send({remove: value});
+      return;
+    }
+    if (file) {
+      files = removeFile(files, value);
+      selected.delete(value);
+      if (!files.length) resetSelection();
+    } else texts = texts.filter((t) => t !== value);
+    update();
+  });
+  const button = new Gtk.Button({
+    css_classes: ['flat'],
+    tooltip_text: file ? 'Ctrl or Shift to select files' : 'Copy text',
+  });
+  const contents = new Gtk.Box({spacing: 7});
+  const icon = file
+    ? selected.has(value)
+      ? 'object-select-symbolic'
+      : 'text-x-generic-symbolic'
+    : 'edit-copy-symbolic';
+  contents.append(Gtk.Image.new_from_icon_name(icon));
+  contents.append(label);
+  button.child = contents;
+  row.append(button);
+  row.append(remove);
+  const gesture = new Gtk.GestureClick();
+  gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+  let modifiers = 0;
+  gesture.connect('pressed', (controller) => {
+    modifiers = controller.get_current_event_state();
+  });
+  button.add_controller(gesture);
+  button.connect('clicked', () => {
+    if (file) {
+      const shift = !!(modifiers & Gdk.ModifierType.SHIFT_MASK);
+      const ctrl = !!(modifiers & Gdk.ModifierType.CONTROL_MASK);
+      if (!multi.active && !ctrl && !shift) selected.clear();
+      selected = selectFiles(files, selected, value, anchor, shift);
+      if (!shift || !anchor) anchor = value;
+      modifiers = 0;
+      draw();
+    } else {
+      send({copy: value});
+      caption.label = 'Copied';
+    }
+  });
+  const drag = new Gtk.DragSource({actions: Gdk.DragAction.COPY});
+  // GTK 4.14 buttons can claim the pointer before a bubbling drag source
+  // gets the initial motion, especially after the same row was clicked.
+  drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+  drag.connect('prepare', () => {
+    if (!file) return Gdk.ContentProvider.new_for_value(value);
+    const group = selected.has(value) ? files.filter((uri) => selected.has(uri)) : [value];
+    return Gdk.ContentProvider.new_for_value(
+      Gdk.FileList.new_from_array(group.map((uri) => Gio.File.new_for_uri(uri))),
+    );
+  });
+  button.add_controller(drag);
+  list.append(row);
+}
+
+multi.connect('toggled', () => {
+  if (!multi.active) {
+    selected.clear();
+    anchor = '';
+  }
+  draw();
+});
+switcher.connect('clicked', () => {
+  resetSelection();
+  showingHistory = !showingHistory;
+  draw();
+});
+clear.connect('clicked', () => {
+  if (showingHistory) {
+    send({clear: true});
+    return;
+  }
+  if (selected.size) files = files.filter((uri) => !selected.has(uri));
+  else {
+    files = [];
+    texts = [];
+  }
+  resetSelection();
+  update();
+});
+const submit = () => {
+  if (showText(editor.text)) editor.text = '';
+};
+editor.connect('activate', submit);
+save.connect('clicked', submit);
+const drop = Gtk.DropTarget.new(Gdk.FileList.$gtype, Gdk.DragAction.COPY);
+drop.set_gtypes([Gdk.FileList.$gtype, GObject.TYPE_STRING]);
+drop.connect('drop', (_target, items) => {
+  if (typeof items === 'string') return showText(items);
+  if (!(items instanceof Gdk.FileList)) return false;
+  const incoming = items
+    .get_files()
+    .filter((f) => f.is_native())
+    .map((f) => f.get_uri());
+  if (!incoming.length || files.length === 32) return false;
+  files = mergeFiles(files, incoming);
+  showingHistory = false;
+  update();
+  return true;
+});
+box.add_controller(drop);
+const keys = new Gtk.EventControllerKey();
+keys.connect('key-pressed', (_controller, key) => {
+  if (key !== Gdk.KEY_Escape) return false;
+  send({close: true});
+  return true;
+});
+win.add_controller(keys);
+win.connect('close-request', () => {
+  send({close: true});
+  loop.quit();
+  return false;
+});
+
+function shutdown() {
+  win.destroy();
+  loop.quit();
+}
+
+function read(control: Gio.DataInputStream) {
+  control.read_line_async(GLib.PRIORITY_DEFAULT, null, (_, result) => {
+    try {
+      const [line] = control.read_line_finish_utf8(result);
+      if (line === null) {
+        shutdown();
+        return;
+      }
+      const next = JSON.parse(line) as ClipboardData;
+      theme(next.surface);
+      const redraw = enabled !== next.enabled || showingHistory;
+      history = next.history;
+      enabled = next.enabled;
+      if (!enabled) showingHistory = false;
+      if (redraw) draw();
+      read(control);
+    } catch {
+      shutdown();
+    }
+  });
+}
+read(input);
+draw();
+const x11Time = Number(GLib.getenv('MIRAI_X11_TIME'));
+if (x11Time) win.present_with_time(x11Time);
+else win.present();
+loop.run();

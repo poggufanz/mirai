@@ -1,0 +1,91 @@
+import './activities.test';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {view, normalizeState, batteryEvent, selectPlayer} from '../src/core/state';
+import {formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
+import {FocusTimer} from '../src/core/timer';
+import {mergeFiles, removeFile} from '../src/core/files';
+
+test('live view restores compact activity after HUD, pinned shelf wins over media', () => {
+  assert.equal(normalizeState('bad'), 'live');
+  const live = {debug: 'live' as const, tab: null, hud: null, media: true, focus: false};
+  assert.equal(view(live), 'media');
+  assert.equal(view({...live, tab: 'shelf'}), 'shelf');
+  assert.equal(view({...live, hud: 'volume'}), 'volume');
+  assert.equal(view({...live, debug: 'idle', hud: 'battery'}), 'idle');
+  assert.equal(view({...live, media: false, focus: true}), 'focus');
+  assert.equal(view({...live, media: false}), 'idle');
+});
+test('duration, invalid data and full Unicode metadata', () => {
+  assert.deepEqual([65, -2, Infinity, 3601].map(formatTime), ['1:05', '0:00', '0:00', '60:01']);
+  assert.equal(clamp(2, 0, 1), 1);
+  assert.deepEqual(
+    metadata({
+      'xesam:title': '夏の音',
+      'xesam:artist': ['Mia', 'Ben'],
+      'mpris:artUrl': 'file:///a',
+      'mpris:length': 5e6,
+      'mpris:trackid': '/one',
+    }),
+    {title: '夏の音', artist: 'Mia · Ben', art: 'file:///a', length: 5, track: '/one'},
+  );
+  assert.equal(metadata({'xesam:artist': 2}).artist, 'Unknown artist');
+});
+test('scaled bounds stay centred on the primary display', () => {
+  for (const width of [400, 768, 1920])
+    for (const scale of [0.85, 1, 1.35]) {
+      const g = geometry(-900, width, 464, scale);
+      assert.ok(g.width * scale <= width - 16);
+      assert.ok(Math.abs(g.x + (g.width * scale) / 2 - (-900 + width / 2)) <= 0.51);
+    }
+});
+test('deadline survives pause and completion, restart and reset', () => {
+  const timer = new FocusTimer(60);
+  timer.start(0);
+  timer.start(300);
+  timer.pause(15500);
+  assert.equal(timer.snapshot(30000).remaining, 45);
+  timer.start(31000);
+  assert.equal(timer.snapshot(75499).remaining, 1);
+  assert.equal(timer.snapshot(75500).remaining, 0);
+  assert.equal(timer.snapshot(81000).remaining, 0);
+  timer.start(90000);
+  assert.equal(timer.snapshot(91000).remaining, 59);
+  timer.reset();
+  assert.equal(timer.snapshot(95000).remaining, 60);
+  assert.equal(timer.running, false);
+});
+test('shelf deduplicates full URIs and preserves distinct basenames and originals', () => {
+  const a = ['file:///tmp/a%20b'];
+  const b = 'file:///home/a%20b';
+  const tray = mergeFiles(a, [b, ...a, '', 'https://invalid', 'file:///bad\nname']);
+  assert.deepEqual(tray, [...a, b]);
+  assert.deepEqual(removeFile(tray, b), a);
+  assert.equal(
+    mergeFiles(
+      [],
+      Array.from({length: 80}, (_, i) => 'file:///' + i),
+    ).length,
+    32,
+  );
+});
+test('power alerts only on transitions, low threshold and recovery', () => {
+  assert.equal(batteryEvent(undefined, {state: 2, percent: 14}), false);
+  assert.equal(batteryEvent({state: 2, percent: 21}, {state: 2, percent: 20}), true);
+  assert.equal(batteryEvent({state: 2, percent: 20}, {state: 2, percent: 19}), false);
+  assert.equal(batteryEvent({state: 2, percent: 19}, {state: 1, percent: 19}), true);
+});
+test('playing player outranks a newly discovered paused one', () => {
+  const a = {playing: true, order: 1},
+    b = {playing: false, order: 2};
+  assert.equal(selectPlayer([a, b]), a);
+  assert.equal(selectPlayer([a, {...b, playing: true}])?.order, 2);
+  assert.equal(selectPlayer([]), undefined);
+});
+test('the notch preserves the native date width and both shortcuts at every scale', () => {
+  for (const scale of [0.85, 1, 1.35]) {
+    const narrow = notchWidth(80, 174, 44, scale);
+    assert.ok(narrow * scale >= 174 + 2 * 44);
+    assert.equal(notchWidth(420, 110, 44, scale), 420);
+  }
+});

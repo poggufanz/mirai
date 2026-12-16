@@ -1,0 +1,173 @@
+export const pad = (n: number) => String(n).padStart(2, '0');
+export const clock = (d: Date) => pad(d.getHours()) + ':' + pad(d.getMinutes());
+export const day = (d: Date) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+
+export function shift(date: Date, count: number) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + count, 12);
+}
+
+export function parseDate(value: string) {
+  const match = /^(\d{4})-(\d\d)-(\d\d)$/.exec(value);
+  if (!match) return;
+  const parsed = new Date(+match[1], +match[2] - 1, +match[3], 12);
+  return day(parsed) === value ? parsed : undefined;
+}
+
+export function withTime(date: string, value: string) {
+  const parsed = parseDate(date);
+  if (!parsed || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return;
+  parsed.setHours(+value.slice(0, 2), +value.slice(3), 0, 0);
+  return clock(parsed) === value ? parsed.getTime() : undefined;
+}
+
+export function calendarDays(date: Date, month: boolean) {
+  const start = month ? new Date(date.getFullYear(), date.getMonth(), 1) : date;
+  const monday = shift(start, -((start.getDay() + 6) % 7));
+  // Show only weeks that intersect the selected month, including February
+  // with four complete weeks and months spanning six calendar rows.
+  const length = month
+    ? Math.ceil(daysBetween(monday, new Date(date.getFullYear(), date.getMonth() + 1, 1)) / 7) * 7
+    : 7;
+  return Array.from({length}, (_, i) => shift(monday, i));
+}
+
+export function daysBetween(now: Date, target: Date) {
+  const ordinal = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.round((ordinal(target) - ordinal(now)) / 86400000);
+}
+
+export const colors = ['#9bbaff', '#89e2c6', '#ffbd91', '#d2abff', '#ffa3bb'];
+
+export type Task = {
+  id: string;
+  date: string;
+  title: string;
+  start: string;
+  end: string;
+  color: number;
+  done: boolean;
+  snooze?: number;
+};
+
+export type CalendarEvent = {
+  title: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+};
+
+export function taskError(item: Task) {
+  if (!item.title.trim()) return 'Enter a task title.';
+  if (!parseDate(item.date)) return 'Use a valid date in YYYY-MM-DD format.';
+  if (
+    (item.start && withTime(item.date, item.start) === undefined) ||
+    (item.end && withTime(item.date, item.end) === undefined)
+  )
+    return 'Use 24-hour times such as 09:30.';
+  if (item.end && (!item.start || item.end <= item.start)) return 'End time must follow the start time.';
+  return '';
+}
+
+export function decodeTasks(value: string): Task[] {
+  try {
+    const data: unknown = JSON.parse(value);
+    if (!Array.isArray(data)) return [];
+    return data.filter(
+      (item): item is Task =>
+        item &&
+        ['id', 'date', 'title', 'start', 'end'].every((k) => typeof item[k] === 'string') &&
+        typeof item.done === 'boolean' &&
+        Number.isInteger(item.color) &&
+        colors[item.color] &&
+        (item.snooze === undefined || Number.isFinite(item.snooze)) &&
+        !taskError(item),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function onDay(event: CalendarEvent, date: Date) {
+  const midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const start = midnight.getTime();
+  return (
+    Math.max(event.end, event.start + 1) > start && event.start < midnight.setDate(midnight.getDate() + 1)
+  );
+}
+
+export function sortedTasks(tasks: Task[], date: string, manual: boolean) {
+  const items = tasks.filter((task) => task.date === date);
+  if (!manual) items.sort((a, b) => (a.start || '24:00').localeCompare(b.start || '24:00'));
+  return items;
+}
+
+export function reorder<T>(items: T[], from: number, to: number) {
+  if (from < 0 || from >= items.length || to < 0 || to >= items.length) return items;
+  const next = [...items];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
+export function reminders(task: Task) {
+  if (task.done) return [];
+  const alarms = [
+    {time: withTime(task.date, task.start), label: 'Starting now'},
+    {time: withTime(task.date, task.end), label: 'Time’s up'},
+  ].filter((alarm): alarm is {time: number; label: string} => alarm.time !== undefined);
+  if (task.snooze === undefined) return alarms;
+  const snooze = task.snooze;
+  // Snoozing the start notification must not discard a later end alarm.
+  return [{time: snooze, label: 'Snoozed task'}, ...alarms.filter((a) => a.time > snooze)];
+}
+
+export type Daily = {water: number; sessions: number; minutes: number};
+export function dailyLog(raw: string): Record<string, Daily> {
+  const log: Record<string, Daily> = {};
+  try {
+    for (const [key, record] of Object.entries(JSON.parse(raw) as Record<string, Daily>)) {
+      if (
+        parseDate(key) &&
+        record &&
+        [record.water, record.sessions, record.minutes].every((x) => Number.isInteger(x) && x >= 0)
+      )
+        log[key] = record;
+    }
+  } catch {
+    return {};
+  }
+  return log;
+}
+export function updateLog(log: Record<string, Daily>, date: Date, water: number, focus: number) {
+  const key = day(date);
+  const entry = log[key] ?? {water: 0, sessions: 0, minutes: 0};
+  const next = {
+    ...log,
+    [key]: {
+      water: Math.max(0, entry.water + water),
+      minutes: entry.minutes + focus,
+      sessions: entry.sessions + (focus > 0 ? 1 : 0),
+    },
+  };
+  for (const expired of Object.keys(next).sort().slice(0, -180)) delete next[expired];
+  return next;
+}
+
+export function moon(now: Date) {
+  const period = 29.530588853;
+  const age = ((((now.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 86400000 / period) % 1) + 1) % 1;
+  return {
+    phase: [
+      'New moon',
+      'Waxing crescent',
+      'First quarter',
+      'Waxing gibbous',
+      'Full moon',
+      'Waning gibbous',
+      'Last quarter',
+      'Waning crescent',
+    ][Math.round(age * 8) % 8],
+    light: Math.round(50 * (1 - Math.cos(age * 2 * Math.PI))),
+    fullIn: Math.round(((1.5 - age) % 1) * period),
+    age,
+  };
+}

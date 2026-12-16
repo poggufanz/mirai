@@ -1,0 +1,12 @@
+import '@girs/gnome-shell/ambient';
+import '@girs/gnome-shell/extensions/global';
+import '@girs/adw-1';
+import '@girs/gtk-4.0';
+import '@girs/gdk-4.0';
+import '@girs/gvc-1.0';
+import '@girs/gjs/dom';
+import '@girs/giounix-2.0';
+import '@girs/geoclue-2.0';
+import '@girs/secret-1';
+import '@girs/soup-3.0';
+import '@girs/gdkpixbuf-2.0';

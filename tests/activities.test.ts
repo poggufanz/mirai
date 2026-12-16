@@ -1,0 +1,472 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {
+  day,
+  calendarDays,
+  dailyLog,
+  daysBetween,
+  decodeTasks,
+  moon,
+  onDay,
+  parseDate,
+  reminders,
+  reorder,
+  shift,
+  sortedTasks,
+  taskError,
+  updateLog,
+  withTime,
+  type Task,
+} from '../src/core/agenda';
+import {
+  answerChunk,
+  cachedRates,
+  calculate,
+  conversion,
+  convert,
+  question,
+  readRates,
+  translated,
+  UndoBuffer,
+  type ChatTurn,
+} from '../src/core/assistant';
+import {plainTextMime, remember, selectFiles, textLimit, validText} from '../src/core/files';
+import {parseCalendar} from '../src/core/ical';
+import {lyricIndex, parseLyrics} from '../src/core/lyrics';
+import {allPages, available, hubSections, pageFor, pages, widgetPair} from '../src/core/pages';
+import {cities, methodFor, schedule, validZone, worldClock, zoneTime} from '../src/core/prayer';
+import {albumTint, charcoal, drawerBudget, fallbackTint, paint, trayHeight} from '../src/core/surface';
+import {Pomodoro} from '../src/core/timer';
+import {installedVersion, newerVersion} from '../src/core/releases';
+import {forecast} from '../src/core/weather';
+
+const date = '2026-12-16';
+test('only newer stable private release tags produce an update', () => {
+  assert.equal(newerVersion('v' + installedVersion), null);
+  assert.equal(newerVersion('v2.10.0\n', '2.9.9'), '2.10.0');
+  assert.equal(newerVersion('v1.13.4', '2.0.0'), null);
+  assert.equal(newerVersion('v2.0.1', '2.0.0'), '2.0.1');
+  for (const tag of ['v3.0', 'v3.2.1-rc1', '<b>v3.0.0</b>']) assert.throws(() => newerVersion(tag));
+});
+const task: Task = {id: '1', title: 'Review', date, start: '09:05', end: '11:00', color: 1, done: false};
+
+test('dates cross year, leap day and daylight saving boundaries without losing a day', () => {
+  assert.equal(parseDate('2026-02-29'), undefined);
+  assert.equal(day(parseDate('2024-02-29')!), '2024-02-29');
+  assert.equal(day(shift(parseDate('2026-12-31')!, 1)), '2027-01-01');
+  assert.equal(daysBetween(new Date(2026, 2, 7, 23), new Date(2026, 2, 9, 1)), 2);
+  assert.equal(withTime(date, '24:00'), undefined);
+  assert.equal(withTime(date, '1:10'), undefined);
+  assert.equal(withTime(date, '00:00'), +new Date(2026, 11, 16));
+  assert.equal(calendarDays(new Date(2021, 1, 28), true).length, 28);
+  assert.equal(calendarDays(new Date(2026, 11, 16), true).length, 35);
+  const month = calendarDays(new Date(2026, 10, 1), true);
+  assert.equal(month.length, 42);
+  assert.equal(month[0].getDay(), 1);
+  assert.equal(day(month[0]), '2026-10-26');
+  assert.equal(day(month[41]), '2026-12-06');
+  const week = calendarDays(new Date(2026, 10, 1), false);
+  assert.equal(day(week[6]), '2026-11-01');
+});
+
+test('bad settings and malformed tasks do not suppress valid tasks', () => {
+  assert.equal(taskError(task), '');
+  for (const change of [{title: ' '}, {date: '2026-03-32'}, {start: ''}, {end: '09:04'}, {start: 'abc'}]) {
+    assert.ok(taskError({...task, ...change}));
+  }
+  assert.deepEqual(decodeTasks('{'), []);
+  assert.deepEqual(
+    decodeTasks(JSON.stringify([null, [], task, {...task, color: 400}, {...task, done: 'no'}])),
+    [task],
+  );
+  const later = {...task, id: '2', start: '10:00'};
+  const anytime = {...task, id: '3', start: '', end: ''};
+  const items = [anytime, later, task];
+  assert.deepEqual(sortedTasks(items, date, false), [task, later, anytime]);
+  assert.deepEqual(sortedTasks(items, date, true), items);
+  assert.deepEqual(reorder(items, 0, 2), [later, task, anytime]);
+  assert.deepEqual(reorder(items, 0, -1), items);
+});
+
+test('snooze preserves future end alarm, skips obsolete alarms, and respects completion', () => {
+  const alarms = reminders(task);
+  assert.deepEqual(
+    alarms.map((a) => a.time),
+    [withTime(date, '09:05'), withTime(date, '11:00')],
+  );
+  const snooze = withTime(date, '09:15')!;
+  assert.deepEqual(
+    reminders({...task, snooze}).map((a) => a.time),
+    [snooze, alarms[1].time],
+  );
+  assert.equal(reminders({...task, snooze: withTime(date, '11:15')}).length, 1);
+  assert.deepEqual(reminders({...task, snooze, done: true}), []);
+  assert.deepEqual(reminders({...task, start: '', end: ''}), []);
+});
+
+test('daily progress survives serialization, is nonnegative, and retained for 180 days', () => {
+  const d = parseDate(date)!;
+  let log = dailyLog('invalid');
+  log = updateLog(log, d, 250, 0);
+  log = updateLog(log, d, 250, 25);
+  log = dailyLog(JSON.stringify(log));
+  assert.deepEqual(log[date], {water: 500, minutes: 25, sessions: 1});
+  assert.equal(updateLog(log, d, -800, 0)[date].water, 0);
+  for (let i = 1; i <= 180; i++) log = updateLog(log, shift(d, i), 0, 1);
+  assert.equal(Object.keys(log).length, 180);
+  assert.equal(log[date], undefined);
+  assert.deepEqual(dailyLog(JSON.stringify({[date]: {water: -1, minutes: 0, sessions: 0}})), {});
+});
+
+test('focus skips do not earn sessions, full rounds get the long break', () => {
+  const cycle = new Pomodoro({focus: 25, short: 5, long: 15, rounds: 2});
+  cycle.advance(false);
+  assert.equal(cycle.completed, 0);
+  assert.equal(cycle.timer.duration, 300);
+  cycle.advance();
+  cycle.advance();
+  assert.equal(cycle.progress, 1);
+  cycle.advance();
+  cycle.advance();
+  assert.equal(cycle.phase, 'long');
+  assert.equal(cycle.progress, 2);
+  assert.equal(cycle.timer.duration, 900);
+  cycle.advance();
+  assert.equal(cycle.progress, 0);
+  assert.equal(cycle.timer.duration, 1500);
+});
+
+test('only five stable tabs are navigable and every reminder has a destination', () => {
+  assert.deepEqual(
+    allPages.map((id) => pages[id].name),
+    ['Media', 'Hub', 'Calendar', 'Shelf & OCR', 'Mirai AI'],
+  );
+  assert.ok(Object.isFrozen(allPages));
+  for (const id of hubSections) assert.equal(pageFor(id), 'hub');
+  for (const id of allPages) assert.equal(pageFor(id), id);
+  assert.equal(
+    available('shelf', (id) => id === 'ocr'),
+    true,
+  );
+  assert.equal(
+    available('hub', (id) => id === 'water'),
+    true,
+  );
+  assert.equal(
+    available('hub', (id) => id === 'media'),
+    false,
+  );
+  assert.equal(
+    available('ask', () => false),
+    false,
+  );
+});
+
+test('drawer budget counts GTK in display pixels and reserves the panel', () => {
+  for (const scale of [0.85, 1, 1.25, 1.35]) {
+    for (const factor of [1, 2]) {
+      for (const shelf of [true, false]) {
+        for (const height of [420, 900, 1080]) {
+          const body = drawerBudget(height * factor, 32 * factor, factor, scale, shelf);
+          const total = (body * scale) / factor + (shelf ? trayHeight : 0);
+          assert.ok(total <= Math.min(height - 40, 400 * scale) + 0.001);
+          assert.ok(body > 100 * factor);
+        }
+      }
+    }
+  }
+});
+
+test('album tint respects alpha, row padding, neutral fallback and contrast bounds', () => {
+  const bytes = Uint8Array.from([240, 0, 0, 0, 0, 0, 0, 0, 0, 40, 255, 255]);
+  const blue = albumTint(bytes, 1, 2, 8, 4);
+  const red = albumTint(Uint8Array.from([255, 0, 0]), 1, 1, 3, 3);
+  assert.ok(blue[2] > red[2] && red[0] > blue[0]);
+  assert.deepEqual(albumTint(Uint8Array.from([215, 215, 215]), 1, 1, 3, 3), fallbackTint);
+  assert.deepEqual(albumTint(bytes, 1, 1, 4, 4), fallbackTint);
+  assert.equal(paint(blue, true).top, paint(red, true).top);
+  assert.notEqual(paint(blue, true).bottom, paint(red, true).bottom);
+  for (const tint of [blue, red, fallbackTint]) {
+    tint.forEach((value, i) => assert.ok(value >= charcoal[i] && value <= charcoal[i] + 23));
+  }
+});
+
+test('secondary text keeps 4.5:1 contrast on glass over a white desktop', () => {
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((value) => {
+      const channel = value / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const css = readFileSync('stylesheet.css', 'utf8');
+  const muted = css.match(/\.mirai-muted,[^{]+\{\s*color:\s*#([a-f0-9]{6})/i);
+  assert.ok(muted);
+  const text = luminance(muted[1].match(/../g)!.map((pair) => parseInt(pair, 16)));
+  // Use the per-channel ceiling even though no single cover reaches all three
+  // maxima at once. Composite a 9% white card over both ends of the gradient.
+  const [r, g, b] = charcoal;
+  for (const frosted of [true, false]) {
+    for (const rgba of Object.values(paint([r + 23, g + 23, b + 23], frosted))) {
+      const channels = rgba.slice(5, -1).split(',').map(Number);
+      const alpha = channels.pop()!;
+      const card = channels.map((value) => (value * alpha + 255 * (1 - alpha)) * 0.91 + 255 * 0.09);
+      const contrast = (text + 0.05) / (luminance(card) + 0.05);
+      assert.ok(contrast >= 4.5, 'Insufficient contrast ' + contrast + ' on ' + rgba);
+    }
+  }
+});
+
+test('widget pairs are deterministic after settings migrations', () => {
+  assert.deepEqual(widgetPair('water', 'water'), ['water', 'tasks']);
+  assert.deepEqual(widgetPair('invalid', 'invalid'), ['tasks', 'water']);
+  assert.deepEqual(widgetPair('moon', 'world'), ['moon', 'world']);
+});
+
+test('local math follows operator precedence and rejects invalid text and non-finite arithmetic', () => {
+  assert.equal(calculate('24 × 1000 ='), 24000);
+  assert.equal(calculate('-2^2 + 4 * (10 + 20) ÷ 3 ='), 36);
+  assert.equal(calculate('2^3^2'), 512);
+  assert.equal(calculate('5x20% ='), 1);
+  assert.equal(calculate('−3.5 + .5 ='), -3);
+  assert.equal(calculate('2^-3='), 0.125);
+  for (const input of [
+    '=',
+    '1/0=',
+    'foo(2)=',
+    '1+(2=',
+    '2(2)=',
+    '0xFF=',
+    '1..8=',
+    '3^9999999=',
+    '('.repeat(300),
+  ])
+    assert.equal(calculate(input), undefined, input);
+});
+
+test('exchange conversion handles lowercase, decimals, fallback providers and unsupported symbols', () => {
+  const input = conversion('12,50 USD ke idr =')!;
+  assert.deepEqual(input, {amount: 12.5, from: 'USD', to: 'IDR'});
+  const data = readRates({base_code: 'USD', rates: {IDR: 16000, EUR: 0.8, bad: 45, GBP: -10}}, 'test', 123)!;
+  assert.equal(convert(input, data), 200000);
+  assert.equal(convert(conversion('1eur in idr')!, data), 20000);
+  assert.equal(convert(conversion('1 USD to gbp')!, data), undefined);
+  assert.equal(
+    convert(conversion('1usd to idr')!, readRates({base: 'USD', rates: {IDR: 15000}}, 'other')!),
+    15000,
+  );
+  assert.equal(conversion('example USD to EUR'), undefined);
+  assert.equal(readRates({rates: []}, 'test'), undefined);
+});
+
+test('assistant keeps five prior exchanges, translates only current text and omits thought parts', () => {
+  const turns = Array.from(
+    {length: 14},
+    (_, i): ChatTurn => ({role: i % 2 ? 'model' : 'user', parts: [{text: String(i)}]}),
+  );
+  const chat = question('Apa kabar?', turns, null, new Date());
+  assert.equal(chat.contents.length, 11);
+  assert.equal(chat.contents[0].parts[0].text, '4');
+  const request = question('Morning', turns, 'Indonesian', new Date());
+  assert.equal(request.contents.length, 1);
+  assert.match(request.systemInstruction.parts[0].text, /Indonesian/);
+  const event = {
+    candidates: [{content: {parts: [{thought: true, text: 'skip'}, {text: 'Selamat '}, {text: 'pagi'}]}}],
+  };
+  assert.equal(answerChunk(event), 'Selamat pagi');
+  assert.equal(answerChunk({}), '');
+  assert.deepEqual(translated('Language: English\nSelamat pagi\nBandung'), {
+    language: 'English',
+    result: 'Selamat pagi\nBandung',
+  });
+  const buffer = new UndoBuffer();
+  for (const v of ['a', 'ab', 'abc']) buffer.push(v);
+  assert.equal(buffer.step(-1), 'ab');
+  assert.equal(buffer.step(1), 'abc');
+  buffer.step(-1);
+  buffer.push('different');
+  assert.equal(buffer.step(1), 'different');
+});
+
+test('only relevant, dated currency quotes reach a chat request', () => {
+  const raw = JSON.stringify({
+    values: {IDR: 16000, GBP: 0.8, EUR: -1},
+    source: 'Frankfurter',
+    time: 1577836800000,
+  });
+  const rates = cachedRates(raw);
+  assert.ok(rates);
+  assert.equal(cachedRates('broken'), undefined);
+  assert.equal(cachedRates(raw, 123), undefined);
+  assert.equal(cachedRates(raw.replace('Frankfurter', 'unknown')), undefined);
+  const instruction = (prompt: string, target: string | null = null) =>
+    question(prompt, [], target, new Date(), rates).systemInstruction.parts[0].text;
+  assert.match(instruction('Berapa harga dalam idr?'), /2020-01-01.*1 USD = 16000 IDR/);
+  assert.doesNotMatch(instruction('Berapa harga dalam IDR?'), /GBP|EUR/);
+  assert.doesNotMatch(instruction('How is the weather?'), /Frankfurter/);
+  assert.doesNotMatch(instruction('How much in IDR?', 'Japanese'), /Frankfurter/);
+});
+
+test('shelf handles range and toggle selections without changing order or original references', () => {
+  const files = ['a', 'b', 'c', 'd'];
+  let selected = selectFiles(files, new Set(), 'c', '', false);
+  selected = selectFiles(files, selected, 'a', 'c', true);
+  assert.deepEqual(
+    files.filter((item) => selected.has(item)),
+    ['a', 'b', 'c'],
+  );
+  assert.deepEqual([...selectFiles(files, selected, 'c', 'a', false)], ['a', 'b']);
+  assert.equal(selected.size, 3);
+  assert.deepEqual(files, ['a', 'b', 'c', 'd']);
+});
+
+test('history rejects sensitive markers, huge UTF-8 data, URI lists, whitespace and duplicate entries', () => {
+  assert.equal(plainTextMime(['text/plain', 'text/plain;charset=utf-8']), 'text/plain;charset=utf-8');
+  assert.equal(plainTextMime(['UTF8_STRING']), 'UTF8_STRING');
+  for (const marker of [
+    'x-kde-passwordManagerHint',
+    'application/x-keepass',
+    'text/uri-list',
+    'application/x-gnome-copied-files',
+  ])
+    assert.equal(plainTextMime([marker, 'text/plain']), undefined);
+  assert.equal(validText('💚'.repeat(textLimit / 4 + 1)), false);
+  assert.equal(validText('  \n'), false);
+  assert.equal(validText('a\0b'), false);
+  assert.deepEqual(remember(['two', 'one'], 'one', 2), ['one', 'two']);
+  assert.deepEqual(remember(['two', 'one'], 'three', 2), ['three', 'two']);
+});
+
+test('synced lyric parser recognizes multiple tags, fractional and empty lines, and reverse seeks', () => {
+  const lines = parseLyrics(
+    '[ar:Band]\n[00:02.30][00:06.70]First\n[00:01.02]Intro\r\n[00:09:24]\n[00:62]Invalid',
+  );
+  assert.deepEqual(
+    lines.map((l) => l.at),
+    [1.02, 2.3, 6.7, 9.24],
+  );
+  assert.equal(lyricIndex(lines, 0), -1);
+  assert.equal(lines[lyricIndex(lines, 8)].text, 'First');
+  assert.equal(lyricIndex(lines, 1.02), 0);
+  assert.equal(lyricIndex([], 7), -1);
+});
+
+test('Jakarta prayer schedule, calculations, local date boundaries, world time and moon', () => {
+  const jakarta = cities[0];
+  const now = new Date('2026-12-15T18:00:00Z');
+  const times = schedule(now, jakarta, 'auto', false);
+  assert.equal(times.method, 'Singapore');
+  assert.equal(times.next?.name, 'Fajr');
+  assert.equal(times.today.length, 6);
+  assert.equal(
+    times.times.some((t) => t.name === 'Sunrise'),
+    false,
+  );
+  assert.equal(times.direction, 295);
+  assert.equal(zoneTime(now, jakarta.zone), '01:00');
+  const local = times.today.map((t) => zoneTime(t.at, jakarta.zone));
+  assert.ok(local[0] >= '04:00' && local[0] <= '04:45', local.join(','));
+  assert.ok(local[4] >= '17:45' && local[4] <= '18:25', local.join(','));
+  assert.ok(+times.today[3].at < +schedule(now, jakarta, 'auto', true).today[3].at);
+  const after = schedule(new Date('2026-12-16T15:00:00Z'), jakarta, 'auto', false);
+  assert.equal(after.next?.name, 'Fajr');
+  assert.ok(+after.next!.at > +after.today[5].at);
+  assert.equal(methodFor('Asia/Riyadh'), 'UmmAlQura');
+  assert.equal(validZone('Not/AZone'), false);
+  assert.match(worldClock(now, 'Europe/London'), /London  18:00/);
+  assert.equal(moon(new Date(Date.UTC(2000, 0, 6, 18, 14))).light, 0);
+  assert.equal(moon(new Date(Date.UTC(2000, 0, 21, 12))).light, 100);
+});
+
+test('weather drops stale and invalid samples and uses local low, high and night icon', () => {
+  const now = Date.parse('2026-12-16T11:00:00Z');
+  const sample = (h: number, n: number) => ({
+    time: new Date(now + h * 3600000).toISOString(),
+    data: {
+      instant: {details: {air_temperature: n}},
+      next_1_hours: {summary: {symbol_code: 'partlycloudy_night'}},
+    },
+  });
+  const report = forecast(
+    {
+      properties: {
+        timeseries: [sample(-2, 200), sample(0, 27.8), sample(2, 25), sample(6, 31.2), sample(24, 38)],
+      },
+    },
+    now,
+  );
+  assert.deepEqual(report, {
+    degrees: 28,
+    low: 25,
+    high: 31,
+    time: now,
+    description: 'Partly cloudy',
+    icon: 'weather-few-clouds-night-symbolic',
+  });
+  assert.equal(forecast({}, now), undefined);
+  assert.equal(forecast({properties: {timeseries: [sample(0, NaN)]}}, now), undefined);
+});
+
+test('calendar parses local dates, IANA time zones and recurring exceptions without duplicates', () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'BEGIN:VEVENT',
+    'UID:planner',
+    'DTSTART;TZID=Asia/Jakarta:20261216T090000',
+    'DTEND;TZID=Asia/Jakarta:20261216T100000',
+    'SUMMARY:Planning',
+    'RRULE:FREQ=DAILY;COUNT=4',
+    'EXDATE;TZID=Asia/Jakarta:20261217T090000',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:planner',
+    'RECURRENCE-ID;TZID=Asia/Jakarta:20261218T090000',
+    'DTSTART;TZID=Asia/Jakarta:20261218T100000',
+    'DTEND;TZID=Asia/Jakarta:20261218T110000',
+    'SUMMARY:Changed',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:planner',
+    'RECURRENCE-ID;TZID=Asia/Jakarta:20261219T090000',
+    'DTSTART;TZID=Asia/Jakarta:20261219T090000',
+    'STATUS:CANCELLED',
+    'SUMMARY:Cancelled',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:day',
+    'SUMMARY:All day',
+    'DTSTART;VALUE=DATE:20261223',
+    'DTEND;VALUE=DATE:20261224',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:other',
+    'DTSTART:20261224T030000Z',
+    'SUMMARY:Cancelled',
+    'STATUS:CANCELLED',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const events = parseCalendar(ics, Date.UTC(2026, 11, 15), Date.UTC(2027, 0, 1));
+  assert.deepEqual(
+    events.map((e) => e.title),
+    ['Planning', 'Changed', 'All day'],
+  );
+  assert.equal(events[0].start, Date.UTC(2026, 11, 16, 2));
+  assert.equal(events[1].start, Date.UTC(2026, 11, 18, 3));
+  assert.equal(events[1].end - events[1].start, 3600000);
+  assert.ok(events[2].allDay && onDay(events[2], new Date(2026, 11, 23)));
+  assert.equal(onDay(events[2], new Date(2026, 11, 24)), false);
+  assert.throws(() => parseCalendar('not an iCal feed', 0, Infinity));
+});
+
+test('events ending at midnight stay on the preceding day and zero-length events are visible', () => {
+  const start = +new Date(2026, 11, 16, 23, 59);
+  const end = +new Date(2026, 11, 17, 0, 0);
+  const event = {title: 'Late task', start, end, allDay: false};
+  assert.ok(onDay(event, new Date(start)));
+  assert.equal(onDay(event, new Date(end)), false);
+  assert.ok(onDay({...event, start: end}, new Date(end)));
+});
