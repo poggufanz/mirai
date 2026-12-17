@@ -33,7 +33,7 @@ import {
 } from '../src/core/assistant';
 import {plainTextMime, remember, selectFiles, textLimit, validText} from '../src/core/files';
 import {parseCalendar} from '../src/core/ical';
-import {lyricIndex, parseLyrics} from '../src/core/lyrics';
+import {lyricIndex, lyricKaraoke, parseLyrics} from '../src/core/lyrics';
 import {allPages, available, hubSections, pageFor, pages, widgetPair} from '../src/core/pages';
 import {cities, methodFor, schedule, validZone, worldClock, zoneTime} from '../src/core/prayer';
 import {albumTint, charcoal, drawerBudget, fallbackTint, paint, trayHeight} from '../src/core/surface';
@@ -373,6 +373,19 @@ test('synced lyric parser recognizes multiple tags, fractional and empty lines, 
   );
   assert.equal(lyricIndex(lines, 0), -1);
   assert.equal(lines[lyricIndex(lines, 8)].text, 'First');
+  const enhanced = parseLyrics('[00:10.00] <00:10.00>I <00:10.50>got <00:11.00>new <00:11.50>rules');
+  assert.equal(enhanced[0].text, 'I got new rules');
+  assert.equal(enhanced[0].words?.length, 4);
+  assert.deepEqual(lyricKaraoke(enhanced, 0, 10.6), {spoken: 'I got', upcoming: 'new rules'});
+  assert.deepEqual(lyricKaraoke(enhanced, 0, 12.0), {spoken: 'I got new rules', upcoming: ''});
+  const plain = parseLyrics('[00:10.00] Hello quiet world tonight\n[00:14.00] Next');
+  const start = lyricKaraoke(plain, 0, 10.1);
+  const mid = lyricKaraoke(plain, 0, 12.0);
+  const end = lyricKaraoke(plain, 0, 13.8);
+  assert.ok(start.spoken.length > 0 && start.upcoming.length > 0);
+  assert.ok(mid.spoken.length >= start.spoken.length);
+  assert.equal(end.spoken, 'Hello quiet world tonight');
+  assert.equal(end.upcoming, '');
   assert.equal(lyricIndex(lines, 1.02), 0);
   assert.equal(lyricIndex([], 7), -1);
 });

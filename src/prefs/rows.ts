@@ -226,6 +226,12 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   );
   toggle(
     media,
+    'enable-visualizer',
+    'Audio-reactive visualizer',
+    'React to desktop audio output using PipeWire and GStreamer.',
+  );
+  toggle(
+    media,
     'enable-lyrics',
     'Synced lyrics',
     'Send the song title, artist and duration to LRCLIB for matching.',

@@ -29,6 +29,7 @@ import {geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
 import {needsMediaClock, normalizeState, view, type Tab, type Debug, type View} from '../core/state';
 import {MprisController, type Media} from '../core/mpris';
+import {AudioSpectrum} from '../core/spectrum';
 import {meter, PowerMonitor, SystemController, type Hud} from '../core/system';
 import {action, copy, icon, label, row, scrollable, space, stack} from './widgets';
 import {MediaCard} from './media';
@@ -111,6 +112,7 @@ export class Notch {
   private ask: Ask;
   private preferences: () => void;
   private ocr: Ocr;
+  private spectrum: AudioSpectrum;
   private shortcuts = new Set<string>();
   private playerCount = 0;
   private tasks: Tasks;
@@ -157,6 +159,7 @@ export class Notch {
     () => this.player?.cycle(),
     this.resize,
     () => this.services.retryLyrics(),
+    (delta) => this.services.shiftLyrics(delta),
   );
   private bar = new DateBar(this.card, (target) =>
     this.open(this.available(pageFor(target)) ? target : undefined),
@@ -215,6 +218,15 @@ export class Notch {
         action: (result || failed) && this.available('shelf') ? () => this.open('shelf') : undefined,
       });
     });
+    this.spectrum = new AudioSpectrum(
+      path,
+      (levels) => this.card.setSpectrumLevels(levels),
+      (live) => {
+        this.card.setSpectrumLive(live);
+        if (!live && !this.life.closed)
+          this.card.animate(!!this.media?.playing, this.card.waves.visible && !this.hidden && !this.saving);
+      },
+    );
     const edit = (entry?: St.Entry) => this.edit(entry);
     this.tasks = new Tasks(this.planner, resize, edit, () => this.services.retryCalendar());
     this.pomodoro = new Focus(this.planner, (time, notice) => {
@@ -576,7 +588,12 @@ export class Notch {
         if (updated || !data) this.render();
         else {
           this.card.update(data);
-          this.card.animate(data.playing, this.card.waves.visible && !this.hidden && !this.saving);
+          this.card.updateKaraoke(this.services.lyricPosition, data.length);
+          const wavesLive = this.card.waves.visible && !this.hidden && !this.saving;
+          this.spectrum.setActive(
+            data.playing && wavesLive && this.settings.get_boolean('enable-visualizer'),
+          );
+          this.card.animate(data.playing, wavesLive);
         }
       });
       this.player.start();
@@ -732,6 +749,7 @@ export class Notch {
   private render() {
     if (this.hidden) {
       this.player?.setTracking(false);
+      this.spectrum.setActive(false);
       this.shelf.place(false, 0, 0, 0);
       this.card.animate(false, false);
       return;
@@ -811,10 +829,20 @@ export class Notch {
       const split = this.settings.get_boolean('split-lyrics');
       const lyricsEnabled = this.settings.get_boolean('enable-lyrics');
       if (media === this.demo) this.card.lyrics({lines: [], index: -1, status: ''}, '', 0, split, lyricsEnabled);
-      else this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount, split, lyricsEnabled);
+      else {
+        this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount, split, lyricsEnabled);
+        this.card.updateKaraoke(this.services.lyricPosition, media.length);
+      }
       this.card.update(media);
     }
-    this.card.animate(!!media?.playing, this.card.waves.visible && !this.saving);
+    const wavesLive = this.card.waves.visible && !this.saving;
+    this.spectrum.setActive(
+      !!media?.playing &&
+        wavesLive &&
+        this.debug === 'live' &&
+        this.settings.get_boolean('enable-visualizer'),
+    );
+    this.card.animate(!!media?.playing, wavesLive);
     const tray = state === 'shelf' && this.settings.get_boolean('enable-shelf');
     const glass = expanded && frosted;
     const colors = paint(this.artwork.tint, glass, appearance);
@@ -1019,6 +1047,7 @@ export class Notch {
     this.shortcuts.clear();
     this.ask.destroy();
     this.ocr.cancel();
+    this.spectrum.destroy();
     this.system?.stop();
     this.player?.stop();
     this.power.stop();

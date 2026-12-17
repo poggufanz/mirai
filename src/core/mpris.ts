@@ -217,7 +217,7 @@ export class MprisController {
     this.changed(p?.data ? {...p.data, position: this.position(p)} : undefined);
     this.scope.cancel('clock');
     if (this.tracking && p?.playing)
-      this.scope.after('clock', 500, () => {
+      this.scope.after('clock', 100, () => {
         if (now() - p.stamp >= 12) void this.refresh(p);
         else this.publish();
       });

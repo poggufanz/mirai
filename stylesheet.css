@@ -531,6 +531,18 @@
   font-weight: 600;
   color: rgba(210, 224, 248, 0.56);
 }
+.mirai-lyric-offset {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: rgba(244, 246, 251, 0.62);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.mirai-lyric-offset:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.14);
+}
 .mirai-split-transport {
   spacing: 10px;
 }
@@ -731,6 +743,14 @@
 }
 .mirai-notch.mirai-light .mirai-split-dim {
   color: #36567d;
+}
+.mirai-notch.mirai-light .mirai-lyric-offset {
+  color: #294c7a;
+  background-color: rgba(18, 60, 120, 0.08);
+}
+.mirai-notch.mirai-light .mirai-lyric-offset:hover {
+  color: #08182e;
+  background-color: rgba(23, 96, 189, 0.16);
 }
 .mirai-notch.mirai-light .mirai-seek,
 .mirai-notch.mirai-light .mirai-level,

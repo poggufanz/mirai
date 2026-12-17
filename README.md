@@ -37,7 +37,7 @@ gnome-extensions info mirai@local
 gnome-extensions prefs mirai@local
 ```
 
-GNOME lists **Mirai 2.4.0** as extension version **7**. The extension ID is `mirai@local`. Enabled extensions load automatically at sign-in. If your installation links to a local `dist/` directory, follow the [developer guide](HANDOFF.md) to keep that link intact.
+GNOME lists **Mirai 2.4.1** as extension version **8**. The extension ID is `mirai@local`. Enabled extensions load automatically at sign-in. If your installation links to a local `dist/` directory, follow the [developer guide](HANDOFF.md) to keep that link intact.
 
 ### Move from an earlier extension ID
 
@@ -71,7 +71,7 @@ OCR defaults to `eng`. With both language packs installed, enter `eng+ind` under
 
 ### Updates
 
-Open **Notch → Mirai 2.4.0 → Releases** for the latest download. **Check** and optional update alerts check GitHub releases automatically (using the signed-in GitHub CLI when available, or GitHub’s public releases API). With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
+Open **Notch → Mirai 2.4.1 → Releases** for the latest download. **Check** and optional update alerts check GitHub releases automatically (using the signed-in GitHub CLI when available, or GitHub’s public releases API). With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
 
 ## Controls
 

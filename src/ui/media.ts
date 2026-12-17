@@ -1,9 +1,11 @@
 import {column, motionAllowed, pop, slideIn} from './compat';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
+import {lyricKaraoke} from '../core/lyrics';
 import type {Lyrics} from '../core/services';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {clamp, formatTime} from '../core/format';
@@ -199,7 +201,11 @@ export class MediaCard {
   private editing = false;
   private split = false;
   private showSplitLyrics = true;
+  private liveSpectrum = false;
   private wave?: Clutter.Timeline;
+  private activeLyricLabel?: St.Label;
+  private lastLyricsData?: Lyrics;
+  private lastKaraoke = '';
   private lastTrack?: string;
   private sink = new Lifetime();
   private volume = new Slider(0);
@@ -227,6 +233,7 @@ export class MediaCard {
     private cycle: () => void,
     private resize: () => void,
     private retryLyrics: () => void = () => {},
+    private shiftLyrics: (delta: number) => void = () => {},
   ) {
     for (let i = 0; i < 5; i++) {
       const bar = new St.Widget({style_class: 'mirai-bar', height: 16, y_align: center});
@@ -317,7 +324,29 @@ export class MediaCard {
     if (this.seek.reactive) void this.command('SetPosition', this.seek.value);
   }
 
+  setSpectrumLive(live: boolean) {
+    if (this.liveSpectrum === live) return;
+    this.liveSpectrum = live;
+    if (live) {
+      this.wave?.stop();
+      this.wave = undefined;
+    }
+  }
+
+  setSpectrumLevels(levels: number[]) {
+    if (!this.liveSpectrum || !this.waves.visible || !motionAllowed()) return;
+    const bars = this.waves.get_children();
+    bars.forEach((bar, i) => {
+      bar.scale_y = clamp(levels[i] ?? 0.16, 0.16, 1);
+    });
+  }
+
   animate(playing: boolean, compact: boolean) {
+    if (this.liveSpectrum && playing && compact && motionAllowed()) {
+      this.wave?.stop();
+      this.wave = undefined;
+      return;
+    }
     const moving = playing && compact && motionAllowed();
     if (moving === !!this.wave) return;
     this.wave?.stop();
@@ -380,14 +409,17 @@ export class MediaCard {
     this.source.visible = count > 1;
     this.source.text = count > 1 ? source + '  ·  Click artwork to switch' : '';
 
-    const {lines, index, status, failed} = data;
+    const {lines, index, status, failed, offset = 0} = data;
+    this.lastLyricsData = data;
     const dual = this.split && this.showSplitLyrics;
     const start = Math.max(0, Math.min(index - 1, lines.length - 3));
     const text = lines.slice(start, start + 3);
     const hint = dual && !lines.length && !status && !lyricsEnabled ? 'Turn on Synced lyrics in Preferences.' : '';
-    const key = JSON.stringify([text, index, status, !!failed, hint, dual, this.wrapLyrics]);
+    const key = JSON.stringify([text, index, status, !!failed, offset, hint, dual, this.wrapLyrics]);
     if (this.lastLyric === key) return;
     this.lastLyric = key;
+    this.lastKaraoke = '';
+    this.activeLyricLabel = undefined;
     this.lyricLines.destroy_all_children();
     this.lyricBox.visible = dual || !!(lines.length || status);
     this.lyricBox.vscrollbar_policy = dual && lines.length ? St.PolicyType.NEVER : St.PolicyType.AUTOMATIC;
@@ -412,8 +444,39 @@ export class MediaCard {
           ? label(value, active ? 'mirai-lyric mirai-accent' : 'mirai-lyric', true)
           : singleLine(value, active ? 'mirai-lyric mirai-accent' : 'mirai-lyric');
       this.lyricLines.add_child(item);
-      if (active) slideIn(item, 6, 220);
+      if (active) {
+        this.activeLyricLabel = item;
+        slideIn(item, 6, 220);
+      }
     }
+    if (lines.length && dual) {
+      const tag = (offset > 0 ? '+' : '') + offset.toFixed(1) + 's';
+      const syncRow = row(
+        space(),
+        action('−0.5s', () => this.shiftLyrics(-0.5), 'mirai-lyric-offset'),
+        action(offset === 0 ? 'Sync' : tag, () => this.shiftLyrics(0), 'mirai-lyric-offset'),
+        action('+0.5s', () => this.shiftLyrics(0.5), 'mirai-lyric-offset'),
+      );
+      this.lyricLines.add_child(syncRow);
+    }
+  }
+
+  updateKaraoke(position: number, trackLength: number) {
+    const data = this.lastLyricsData;
+    const item = this.activeLyricLabel;
+    if (!data || !item || data.index < 0 || !data.lines.length) return;
+    const {spoken, upcoming} = lyricKaraoke(data.lines, data.index, position, trackLength);
+    if (!spoken && !upcoming) return;
+    const key = spoken + '|' + upcoming;
+    if (key === this.lastKaraoke) return;
+    this.lastKaraoke = key;
+    if (!upcoming) {
+      item.clutter_text.set_markup(GLib.markup_escape_text(spoken, -1));
+      return;
+    }
+    const head = GLib.markup_escape_text(spoken, -1);
+    const tail = GLib.markup_escape_text((spoken ? ' ' : '') + upcoming, -1);
+    item.clutter_text.set_markup(head + '<span alpha="46%">' + tail + '</span>');
   }
 
   artwork(cover: Gio.Icon) {

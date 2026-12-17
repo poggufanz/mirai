@@ -10,8 +10,8 @@ import {calendarLink, Web, WebError} from './web';
 
 const halfHour = 1800000;
 const backoff = [15000, 45000, 120000, 300000, halfHour];
-export type Lyrics = {lines: Lyric[]; index: number; status: string; failed?: boolean};
-const empty = (): Lyrics => ({lines: [], index: -1, status: ''});
+export type Lyrics = {lines: Lyric[]; index: number; status: string; failed?: boolean; offset?: number};
+const empty = (): Lyrics => ({lines: [], index: -1, status: '', offset: 0});
 
 export class Services {
   readonly life = new Lifetime();
@@ -26,7 +26,20 @@ export class Services {
   private lastMedia?: Media;
   private song = '';
   private position = 0;
+  private lyricOffset = 0;
   private announced = '';
+
+  get lyricPosition() {
+    return Math.max(0, this.position + this.lyricOffset);
+  }
+
+  shiftLyrics(delta: number) {
+    this.lyricOffset =
+      delta === 0 ? 0 : Math.max(-15, Math.min(15, Math.round((this.lyricOffset + delta) * 10) / 10));
+    this.lyrics.offset = this.lyricOffset;
+    this.advance();
+    this.changed();
+  }
 
   constructor(
     private planner: Planner,
@@ -68,6 +81,7 @@ export class Services {
         : '';
     if (key === this.song) return this.advance();
     this.song = key;
+    this.lyricOffset = 0;
     this.web.cancel('lyrics');
     this.life.cancel('lyrics');
     this.lyrics = empty();
@@ -129,7 +143,7 @@ export class Services {
   }
 
   private advance() {
-    const index = lyricIndex(this.lyrics.lines, this.position);
+    const index = lyricIndex(this.lyrics.lines, this.lyricPosition);
     if (index === this.lyrics.index) return false;
     this.lyrics.index = index;
     return true;
