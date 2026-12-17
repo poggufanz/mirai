@@ -37,7 +37,7 @@
     <key name="hanafi" type="b"><default>false</default><summary>Use Hanafi Asr calculation</summary></key>
     <key name="enable-calendar" type="b"><default>false</default><summary>Read Google Calendar</summary></key>
     <key name="enable-weather" type="b"><default>false</default><summary>Get MET Norway weather</summary></key>
-    <key name="update-alerts" type="b"><default>false</default><summary>Check for private Mirai releases</summary></key>
+    <key name="update-alerts" type="b"><default>false</default><summary>Check for Mirai releases on GitHub</summary></key>
     <key name="manual-order" type="b"><default>false</default><summary>Keep tasks in their manual order</summary></key>
     <key name="auto-start-break" type="b"><default>false</default><summary>Start breaks automatically</summary></key>
     <key name="auto-start-focus" type="b"><default>false</default><summary>Start next focus automatically</summary></key>

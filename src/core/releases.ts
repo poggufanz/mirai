@@ -2,6 +2,7 @@ import metadata from '../../metadata.json';
 
 export const installedVersion = metadata['version-name'];
 export const releasesUrl = metadata.url + '/releases/latest';
+export const releaseApiUrl = 'https://api.github.com/repos/poggufanz/mirai/releases/latest';
 
 // Only a stable, numeric version from the configured repository is displayable.
 export function newerVersion(tag: string, installed = installedVersion) {

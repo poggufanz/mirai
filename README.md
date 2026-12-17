@@ -22,7 +22,7 @@ Choose the initial tab under **Activities → Open on hover**. Set the delay or 
 
 **Upgrading from an earlier extension ID?** Keep the previous installation until you have copied your preferences. Follow [the migration steps](#move-from-an-earlier-extension-id) after installing the ZIP and before signing out.
 
-Download `mirai@local.shell-extension.zip`, `migrate.js` and `SHA256SUMS` from the [latest private release](https://github.com/poggufanz/mirai/releases/latest) using a GitHub account with repository access. Run these commands in the download directory.
+Download `mirai@local.shell-extension.zip`, `migrate.js` and `SHA256SUMS` from the [latest release](https://github.com/poggufanz/mirai/releases/latest). Run these commands in the download directory.
 
 ```sh
 sha256sum --check SHA256SUMS
@@ -71,7 +71,7 @@ OCR defaults to `eng`. With both language packs installed, enter `eng+ind` under
 
 ### Updates
 
-Open **Notch → Mirai 2.3.1 → Releases** for the latest download. **Check** and optional update alerts use the GitHub CLI (`gh`) signed in to an account with repository access. With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
+Open **Notch → Mirai 2.3.1 → Releases** for the latest download. **Check** and optional update alerts check GitHub releases automatically (using the signed-in GitHub CLI when available, or GitHub’s public releases API). With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
 
 ## Controls
 
@@ -122,7 +122,7 @@ The clock can show volume, brightness, charging, Caps Lock, input language and s
 - **Exchange rates** come from [ExchangeRate-API](https://www.exchangerate-api.com/) or [Frankfurter](https://frankfurter.dev/) and are cached for offline use. The conversion amount stays on the device.
 - **Storage** uses GSettings for preferences, tasks, notes, statistics and cached rates. Shelf references, text cards, notifications, OCR results and conversations stay in memory during the extension session. Items already copied to the system clipboard follow the desktop’s clipboard policy. Clipboard history is off by default. Some applications leave sensitive text unmarked.
 
-Mirai is an independent GNOME extension. GNOME handles installation and the private GitHub repository hosts updates. See `THIRD_PARTY_NOTICES` in the ZIP for the bundled libraries and their licenses.
+Mirai is an independent GNOME extension. GNOME handles installation and the GitHub repository hosts updates. See `THIRD_PARTY_NOTICES` in the ZIP for the bundled libraries and their licenses.
 
 ## Test coverage and limitations
 

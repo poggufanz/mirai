@@ -38,7 +38,7 @@ export class Services {
       this.life.after('release', 86400000, check);
       void this.web.run(
         'release',
-        checkRelease,
+        (cancel) => checkRelease(cancel, (url, c) => this.web.get(url, c, {maxBytes: 256 * 1024})),
         (version) => {
           if (version && this.announced !== version) {
             this.announced = version;
@@ -46,8 +46,8 @@ export class Services {
           }
         },
         () => {
-          // A missing CLI, an offline session or an inaccessible repository
-          // should only be reported on an explicit check in Preferences.
+          // Offline sessions or temporary network errors should only be reported
+          // on an explicit check in Preferences.
         },
       );
     };

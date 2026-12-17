@@ -142,4 +142,4 @@ Run one command at a time from the project directory. Previews change the GSetti
 - GNOME 50 and 51 on Wayland use `Meta.WaylandClient.new_subprocess`. GNOME 46 matches the GTK window by process ID and ignores X11 drag icons. On GNOME 46, the file tray can appear in Alt+Tab while open.
 - OSD and banner handling depend on private Shell APIs. Retest native routes, critical notifications, override restoration and signal cleanup for each new Shell version.
 - Keep documentation, release notes and gallery examples in English. Respect the user’s desktop locale and translation choices. Keep credentials, private calendars and personal desktop captures out of Git and release artifacts.
-- Check that the release target is private. Attach `mirai@local.shell-extension.zip`, `migrate.js` and `SHA256SUMS`. Verify the downloaded files against the same tested build. Keep all third-party notices in the archive.
+- Attach `mirai@local.shell-extension.zip`, `migrate.js` and `SHA256SUMS`. Verify the downloaded files against the same tested build. Keep all third-party notices in the archive.

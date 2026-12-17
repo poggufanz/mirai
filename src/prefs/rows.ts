@@ -125,7 +125,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   const releases = group(
     main,
     'Mirai ' + installedVersion,
-    'Private releases require GitHub access. Checks use the signed-in GitHub CLI (gh). Downloads and installation remain manual.',
+    'Checks GitHub releases for newer versions. Downloads and installation remain manual.',
   );
   toggle(
     releases,
@@ -133,19 +133,19 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Notify me about updates',
     'Check when Mirai starts and once a day after that.',
   );
-  const release = new Adw.ActionRow({title: 'Private GitHub releases'});
+  const release = new Adw.ActionRow({title: 'GitHub releases'});
   const check = control('Check', () => {
     release.subtitle = 'Checking…';
     check.sensitive = false;
     void web.run(
       'release',
-      checkRelease,
+      (cancel) => checkRelease(cancel, (url, c) => web.get(url, c, {maxBytes: 256 * 1024})),
       (version) => {
         release.subtitle = version ? 'Mirai ' + version + ' is available' : 'Mirai is up to date';
         check.sensitive = true;
       },
       () => {
-        release.subtitle = 'Check your connection, GitHub CLI sign-in and repository access.';
+        release.subtitle = 'Could not reach GitHub releases. Check your connection and try again.';
         check.sensitive = true;
       },
     );

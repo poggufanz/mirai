@@ -1,26 +1,37 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
-import {newerVersion} from './releases';
+import {newerVersion, releaseApiUrl} from './releases';
 
-// The GitHub CLI handles access to the private repository. Only the tag is read.
-export async function checkRelease(cancel: Gio.Cancellable) {
-  const tag = await transform(
-    [
-      'gh',
-      'release',
-      'view',
-      '--repo',
-      'github.com/poggufanz/mirai',
-      '--json',
-      'tagName',
-      '--jq',
-      '.tagName',
-    ],
-    '',
-    cancel,
-    15000,
-  );
-  return newerVersion(tag);
+// Prefer the signed-in GitHub CLI when available, falling back to GitHub's public releases API.
+export async function checkRelease(
+  cancel: Gio.Cancellable,
+  fetch?: (url: string, cancel: Gio.Cancellable) => Promise<string>,
+) {
+  try {
+    const tag = await transform(
+      [
+        'gh',
+        'release',
+        'view',
+        '--repo',
+        'github.com/poggufanz/mirai',
+        '--json',
+        'tagName',
+        '--jq',
+        '.tagName',
+      ],
+      '',
+      cancel,
+      15000,
+    );
+    return newerVersion(tag);
+  } catch (error) {
+    if (cancel.is_cancelled() || !fetch) throw error;
+    const body = await fetch(releaseApiUrl, cancel);
+    const data = JSON.parse(body) as {tag_name?: unknown};
+    if (typeof data.tag_name !== 'string') throw new Error('Unrecognised release');
+    return newerVersion(data.tag_name);
+  }
 }
 
 // Bounded subprocess requests, with no private input in the command line.
