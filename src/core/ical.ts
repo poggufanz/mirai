@@ -95,6 +95,23 @@ function isExpiredSeries(event: Event, from: number, hasExceptions: boolean) {
   return roughMs(rrule.until) < from - 32 * dayMs;
 }
 
+const meetingHosts =
+  /^https:\/\/(?:meet\.google\.com|(?:[a-z0-9-]+\.)?zoom\.us|teams\.(?:microsoft|live)\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si|discord\.gg)\/[^\s<>()"]+$/i;
+
+function extractMeetingLink(event: Event): string | undefined {
+  for (const prop of ['x-google-conference', 'url', 'location', 'description']) {
+    const raw = event.component.getFirstPropertyValue(prop);
+    if (typeof raw !== 'string' || !raw) continue;
+    const matches = raw.match(/https:\/\/[^\s<>()"']+/gi);
+    if (!matches) continue;
+    for (const candidate of matches) {
+      const cleaned = candidate.replace(/[.,;!?]+$/, '');
+      if (meetingHosts.test(cleaned)) return cleaned.slice(0, 512);
+    }
+  }
+  return undefined;
+}
+
 export function parseCalendar(raw: string, from: number, until: number) {
   const component = new ICAL.Component(ICAL.parse(raw));
   if (component.name !== 'vcalendar') throw Error('Not a calendar');
@@ -113,11 +130,13 @@ export function parseCalendar(raw: string, from: number, until: number) {
     const start = instant(startDate, event);
     const end = Math.max(start, instant(endDate, event));
     if (Number.isFinite(start) && Number.isFinite(end) && end >= from && start < until) {
+      const link = extractMeetingLink(event);
       results.push({
         title: (event.summary || 'Calendar event').slice(0, 320),
         start,
         end,
         allDay: startDate.isDate,
+        ...(link ? {link} : {}),
       });
       return true;
     }

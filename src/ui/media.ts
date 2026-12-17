@@ -187,6 +187,18 @@ export class MediaCard {
     this.applySplit();
     this.resize();
   });
+  private shuffleBtn = iconButton(
+    'Shuffle',
+    'media-playlist-shuffle-symbolic',
+    () => this.command('Shuffle'),
+    'mirai-transport-extra',
+  );
+  private back15 = iconButton(
+    'Skip back 15 seconds',
+    'media-seek-backward-symbolic',
+    () => this.command('Seek', -15),
+    'mirai-transport-extra',
+  );
   private previous = iconButton('Previous', 'media-skip-backward-symbolic', () => this.command('Previous'));
   private play = iconButton(
     'Play',
@@ -195,6 +207,18 @@ export class MediaCard {
     'mirai-play',
   );
   private next = iconButton('Next', 'media-skip-forward-symbolic', () => this.command('Next'));
+  private fwd15 = iconButton(
+    'Skip forward 15 seconds',
+    'media-seek-forward-symbolic',
+    () => this.command('Seek', 15),
+    'mirai-transport-extra',
+  );
+  private loopBtn = iconButton(
+    'Repeat',
+    'media-playlist-repeat-symbolic',
+    () => this.command('Loop'),
+    'mirai-transport-extra',
+  );
   private scope = new Lifetime();
   private syncing = false;
   private dragging = false;
@@ -205,6 +229,7 @@ export class MediaCard {
   private wave?: Clutter.Timeline;
   private activeLyricLabel?: St.Label;
   private lastLyricsData?: Lyrics;
+  private lastMedia?: Media;
   private lastKaraoke = '';
   private lastTrack?: string;
   private sink = new Lifetime();
@@ -262,10 +287,18 @@ export class MediaCard {
     timeline.add_child(this.duration);
     this.leftCol.add_child(timeline);
     this.lyricsToggle.visible = false;
+    this.shuffleBtn.visible = false;
+    this.back15.visible = false;
+    this.fwd15.visible = false;
+    this.loopBtn.visible = false;
     this.transport.add_child(this.lyricsToggle);
+    this.transport.add_child(this.shuffleBtn);
+    this.transport.add_child(this.back15);
     this.transport.add_child(this.previous);
     this.transport.add_child(this.play);
     this.transport.add_child(this.next);
+    this.transport.add_child(this.fwd15);
+    this.transport.add_child(this.loopBtn);
     this.leftCol.add_child(this.transport);
     this.leftCol.add_child(this.sound);
     this.actor.add_child(this.leftCol);
@@ -396,6 +429,23 @@ export class MediaCard {
       parent?.remove_child(this.lyricBox);
       this.leftCol.insert_child_at_index(this.lyricBox, 1);
     }
+    if (this.lastMedia) this.syncExtras(this.lastMedia);
+  }
+
+  private syncExtras(m: Media) {
+    const dual = this.split && this.showSplitLyrics;
+    this.shuffleBtn.visible = !!m.canShuffle && !dual;
+    this.shuffleBtn.checked = !!m.shuffle;
+    this.shuffleBtn.accessible_name = m.shuffle ? 'Shuffle on' : 'Shuffle off';
+    this.loopBtn.visible = !!m.canLoop && !dual;
+    this.loopBtn.checked = m.loop === 'Track' || m.loop === 'Playlist';
+    (this.loopBtn.get_child() as St.Icon).icon_name =
+      m.loop === 'Track' ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic';
+    this.loopBtn.accessible_name =
+      m.loop === 'Track' ? 'Repeat track' : m.loop === 'Playlist' ? 'Repeat playlist' : 'Repeat off';
+    const showSkip = m.seekable && !dual;
+    this.back15.visible = showSkip;
+    this.fwd15.visible = showSkip;
   }
 
   lyrics(data: Lyrics, source: string, count: number, split = false, lyricsEnabled = true) {
@@ -488,6 +538,7 @@ export class MediaCard {
   }
 
   update(m: Media) {
+    this.lastMedia = m;
     this.volume.reactive = this.volume.can_focus = m.track !== '/preview';
     const track = JSON.stringify([m.track, m.title, m.artist]);
     if (track !== this.lastTrack) {
@@ -517,6 +568,7 @@ export class MediaCard {
       b.reactive = b.can_focus = enabled;
       b.opacity = enabled || m.track === '/preview' ? 255 : 92;
     }
+    this.syncExtras(m);
     this.seek.reactive = this.seek.can_focus = m.seekable;
     if (!this.dragging && !this.editing) {
       this.syncing = true;

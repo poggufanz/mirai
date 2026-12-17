@@ -1,3 +1,4 @@
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import {
@@ -38,6 +39,22 @@ export function eventRow(event: CalendarEvent) {
   const title = label(event.title, 'mirai-label', true);
   title.x_expand = true;
   const line = row(title, label(time, 'mirai-muted'));
+  if (event.link) {
+    const uri = event.link;
+    line.add_child(
+      action(
+        'Join',
+        () => {
+          try {
+            Gio.AppInfo.launch_default_for_uri(uri, null);
+          } catch {
+            /* ignore missing browser handler */
+          }
+        },
+        'mirai-chip',
+      ),
+    );
+  }
   line.add_style_class_name('mirai-event');
   return line;
 }

@@ -393,6 +393,16 @@ export class Notch {
     this.life.signal(global.display, global.display.connect('in-fullscreen-changed', sync));
     this.life.signal(layout.panelBox, layout.panelBox.connect('notify::height', sync));
     this.life.signal(Main.messageTray, Main.messageTray.connect('notify::visible', sync));
+    const screenshot = (
+      Main as typeof Main & {
+        screenshotUI?: {
+          visible?: boolean;
+          connect(signal: string, callback: () => void): number;
+          disconnect(id: number): void;
+        };
+      }
+    ).screenshotUI;
+    if (screenshot) this.life.signal(screenshot, screenshot.connect('notify::visible', sync));
     this.life.signal(this.theme, this.theme.connect('notify::scale-factor', sync));
     this.life.signal(Main.overview, Main.overview.connect('showing', sync));
     this.life.signal(
@@ -468,6 +478,52 @@ export class Notch {
         this.grab ? Clutter.EVENT_PROPAGATE : handle(e),
       ),
     );
+    const dnd = (
+      global.backend as typeof global.backend & {
+        get_dnd?(): {
+          connect(signal: string, callback: (...args: unknown[]) => void): number;
+          disconnect(id: number): void;
+        } | null;
+      }
+    )?.get_dnd?.();
+    if (dnd) {
+      this.life.signal(
+        dnd,
+        dnd.connect('dnd-leave', () => this.life.cancel('dnd-open')),
+      );
+      this.life.signal(
+        dnd,
+        dnd.connect('dnd-position-change', (_dnd, x, y) => {
+          if (
+            this.hidden ||
+            this.tab ||
+            this.locked ||
+            this.debug !== 'live' ||
+            !this.settings.get_boolean('enable-shelf') ||
+            typeof x !== 'number' ||
+            typeof y !== 'number' ||
+            !this.bar.host.mapped
+          ) {
+            this.life.cancel('dnd-open');
+            return;
+          }
+          const [left, top] = this.bar.host.get_transformed_position();
+          const [width, height] = this.bar.host.get_transformed_size();
+          const pad = 18 * this.theme.scale_factor;
+          const overPill = x >= left - pad && x <= left + width + pad && y >= top && y <= top + height + pad;
+          if (!overPill) {
+            this.life.cancel('dnd-open');
+            return;
+          }
+          if (!this.life.has('dnd-open')) {
+            this.life.after('dnd-open', 180, () => {
+              if (!this.hidden && !this.tab && this.settings.get_boolean('enable-shelf'))
+                this.open('shelf', true);
+            });
+          }
+        }),
+      );
+    }
     this.configure('debug-state');
     this.power.start();
     this.planner.start();
@@ -570,10 +626,31 @@ export class Notch {
     if (this.currentReminder && !this.relevant(this.currentReminder)) this.clearHud();
     if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'rates-cache') return;
     if (key === 'gemini-provider' || key === 'credential-revision') this.ask.reset();
+    const toggleTab = (target: Destination) => {
+      if (this.hidden || this.locked) return;
+      const page = pageFor(target);
+      if (this.tab === page && (page !== 'hub' || target === 'hub')) this.close();
+      else this.open(target);
+    };
     this.binding('mirai-ask', enabled('ask'), () => {
       if (!this.hidden && !this.locked) this.open('ask');
     });
     this.binding('mirai-ocr', enabled('ocr'), () => this.startOcr());
+    this.binding('mirai-toggle', true, () => {
+      if (this.hidden || this.locked) return;
+      if (this.tab) this.close();
+      else this.open();
+    });
+    this.binding('mirai-clipboard', enabled('shelf') && enabled('clipboard'), () => {
+      if (this.hidden || this.locked) return;
+      this.shelf.openHistory();
+      this.open('shelf');
+    });
+    this.binding('mirai-shelf', enabled('shelf'), () => toggleTab('shelf'));
+    this.binding('mirai-media', enabled('media'), () => toggleTab('expanded'));
+    this.binding('mirai-hub', this.available('hub'), () => toggleTab('hub'));
+    this.binding('mirai-calendar', enabled('tasks'), () => toggleTab('tasks'));
+    this.binding('mirai-focus', enabled('timer'), () => toggleTab('timer'));
     if (!enabled('ocr')) this.ocr.cancel();
     if (!enabled('ask')) this.ask.reset();
     this.shelf.configure();
@@ -648,11 +725,15 @@ export class Notch {
   private syncVisibility() {
     // Leave room for actionable, critical or otherwise native banners.
     const nativeBanner = Main.messageTray.visible && !this.hud?.activate;
+    const screenshotVisible = Boolean(
+      (Main as typeof Main & {screenshotUI?: {visible?: boolean}}).screenshotUI?.visible,
+    );
     const hide =
       nativeBanner ||
       this.bar.menu.isOpen ||
       !Main.layoutManager.primaryMonitor ||
       Main.overview.visible ||
+      (this.settings.get_boolean('privacy-hide-capture') && screenshotVisible) ||
       (this.settings.get_boolean('hide-fullscreen') &&
         Main.layoutManager.monitors.some((m) => m.inFullscreen));
     this.bar.setFullscreen(!hide && !!Main.layoutManager.primaryMonitor?.inFullscreen);

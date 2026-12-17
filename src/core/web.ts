@@ -111,7 +111,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.5 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.6 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private running = new Map<string, Gio.Cancellable>();
   private closed = false;

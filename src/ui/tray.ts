@@ -8,6 +8,7 @@ import Pango from 'gi://Pango';
 import {address} from '../core/channel';
 import {drawerWidth, fallbackTint, paint, trayHeight} from '../core/surface';
 import {
+  filterHistory,
   mergeFiles,
   remember,
   removeFile,
@@ -28,7 +29,10 @@ if (line === null) throw new Error('Mirai closed the Shelf connection.');
 const initial = JSON.parse(line) as ShelfData & ClipboardData;
 let files = mergeFiles([], initial.files);
 let {texts, history, enabled} = initial;
-let showingHistory = false;
+let pinned = new Set<string>(initial.pinned ?? []);
+let paused = !!initial.paused;
+let showingHistory = Boolean(initial.showHistory && enabled);
+let searchQuery = '';
 let selected = new Set<string>();
 let anchor = '';
 
@@ -130,6 +134,13 @@ const caption = new Gtk.Label({
   ellipsize: Pango.EllipsizeMode.END,
 });
 const switcher = new Gtk.Button({css_classes: ['flat']});
+const pauseBtn = new Gtk.ToggleButton({
+  icon_name: 'media-playback-pause-symbolic',
+  tooltip_text: 'Pause clipboard capture',
+  css_classes: ['flat'],
+  active: paused,
+  visible: false,
+});
 const multi = new Gtk.ToggleButton({label: 'Select', css_classes: ['flat']});
 const clear = new Gtk.Button({label: 'Clear', css_classes: ['flat']});
 const undoClear = new Gtk.Button({label: 'Undo', css_classes: ['flat'], visible: false});
@@ -143,7 +154,7 @@ function clearUndo() {
   clearedState = undefined;
   undoClear.visible = false;
 }
-for (const item of [caption, undoClear, switcher, multi, clear]) head.append(item);
+for (const item of [caption, undoClear, pauseBtn, switcher, multi, clear]) head.append(item);
 box.append(head);
 const list = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4});
 const scroll = new Gtk.ScrolledWindow({
@@ -163,6 +174,13 @@ const save = new Gtk.Button({
 add.append(editor);
 add.append(save);
 box.append(add);
+const search = new Gtk.Entry({
+  placeholder_text: 'Search history or /regex/…',
+  hexpand: true,
+  visible: false,
+  max_length: 120,
+});
+box.append(search);
 
 function send(message: TrayMessage) {
   try {
@@ -201,20 +219,30 @@ function showText(text: string) {
 function draw() {
   switcher.visible = enabled;
   switcher.label = showingHistory ? 'Shelf' : 'Clipboard';
+  pauseBtn.visible = enabled && showingHistory;
+  if (pauseBtn.active !== paused) pauseBtn.active = paused;
+  pauseBtn.tooltip_text = paused ? 'Resume clipboard capture' : 'Pause clipboard capture';
+  search.visible = enabled && showingHistory;
   multi.visible = !showingHistory;
   multi.sensitive = files.length > 0;
   add.visible = !showingHistory;
   clear.label = selected.size ? 'Remove (' + selected.size + ')' : 'Clear';
-  clear.sensitive = (showingHistory ? history.length : texts.length + files.length) > 0;
+  const unpinnedCount = history.filter((item) => !pinned.has(item)).length;
+  clear.sensitive = (showingHistory ? unpinnedCount : texts.length + files.length) > 0;
+  const filteredHistory = showingHistory ? filterHistory(history, searchQuery) : [];
   caption.label = showingHistory
-    ? 'Recent text · ' + history.length
+    ? paused
+      ? 'Paused · ' + history.length
+      : searchQuery.trim()
+        ? 'Matches · ' + filteredHistory.length + '/' + history.length
+        : 'Recent text · ' + history.length
     : selected.size
       ? 'Drag to copy'
       : files.length
         ? files.length + (files.length === 1 ? ' file' : ' files') + ' · Drag to copy'
         : 'Drop files or text';
   while (list.get_first_child()) list.remove(list.get_first_child()!);
-  const items = showingHistory ? history : texts;
+  const items = showingHistory ? filteredHistory : texts;
   if (!items.length && (showingHistory || !files.length)) {
     const zone = new Gtk.Box({spacing: 10, css_classes: ['drop-zone'], vexpand: true});
     zone.append(
@@ -225,7 +253,13 @@ function draw() {
     );
     zone.append(
       new Gtk.Label({
-        label: showingHistory ? 'Copied text will appear here' : 'Files stay in their original locations',
+        label: showingHistory
+          ? searchQuery.trim()
+            ? 'No matching clipboard entries'
+            : paused
+              ? 'Clipboard capture is paused'
+              : 'Copied text will appear here'
+          : 'Files stay in their original locations',
         xalign: 0,
         css_classes: ['caption'],
         ellipsize: Pango.EllipsizeMode.END,
@@ -239,8 +273,9 @@ function draw() {
 
 function card(value: string, file: boolean) {
   const local = file ? Gio.File.new_for_uri(value) : undefined;
-  const row = new Gtk.Box({spacing: 8, css_classes: ['file']});
-  if (file && selected.has(value)) row.add_css_class('selected');
+  const row = new Gtk.Box({spacing: 6, css_classes: ['file']});
+  if ((file && selected.has(value)) || (!file && showingHistory && pinned.has(value)))
+    row.add_css_class('selected');
   const label = new Gtk.Label({
     label: local?.get_basename() ?? value.replace(/\s+/g, ' '),
     hexpand: true,
@@ -268,34 +303,88 @@ function card(value: string, file: boolean) {
   });
   const button = new Gtk.Button({
     css_classes: ['flat'],
-    tooltip_text: file ? 'Ctrl or Shift to select files' : 'Copy text',
+    hexpand: true,
+    tooltip_text: file ? 'Click to select · Double-click to open' : 'Copy text',
   });
   const contents = new Gtk.Box({spacing: 7});
   const icon = file
     ? selected.has(value)
       ? 'object-select-symbolic'
       : 'text-x-generic-symbolic'
-    : 'edit-copy-symbolic';
+    : showingHistory && pinned.has(value)
+      ? 'view-pin-symbolic'
+      : 'edit-copy-symbolic';
   contents.append(Gtk.Image.new_from_icon_name(icon));
   contents.append(label);
   button.child = contents;
   row.append(button);
+  if (file) {
+    const openBtn = new Gtk.Button({
+      icon_name: 'document-open-symbolic',
+      tooltip_text: 'Open file',
+      css_classes: ['flat'],
+    });
+    openBtn.connect('clicked', () => {
+      try {
+        Gio.AppInfo.launch_default_for_uri(value, null);
+      } catch {
+        caption.label = 'Could not open file';
+      }
+    });
+    const pathBtn = new Gtk.Button({
+      icon_name: 'edit-copy-symbolic',
+      tooltip_text: 'Copy file path',
+      css_classes: ['flat'],
+    });
+    pathBtn.connect('clicked', () => {
+      const path = local?.get_path() ?? value;
+      send({copy: path});
+      caption.label = 'Path copied';
+    });
+    row.append(openBtn);
+    row.append(pathBtn);
+  } else if (showingHistory) {
+    const isPinned = pinned.has(value);
+    const pinBtn = new Gtk.ToggleButton({
+      icon_name: 'view-pin-symbolic',
+      tooltip_text: isPinned ? 'Unpin item' : 'Pin item',
+      css_classes: ['flat'],
+      active: isPinned,
+    });
+    pinBtn.connect('toggled', () => {
+      if (pinBtn.active !== pinned.has(value)) send({pin: value});
+    });
+    row.append(pinBtn);
+  }
   row.append(remove);
   const gesture = new Gtk.GestureClick();
   gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
   let modifiers = 0;
-  gesture.connect('pressed', (controller) => {
+  let presses = 1;
+  gesture.connect('pressed', (controller, nPress) => {
     modifiers = controller.get_current_event_state();
+    presses = nPress;
   });
   button.add_controller(gesture);
   button.connect('clicked', () => {
     if (file) {
       const shift = !!(modifiers & Gdk.ModifierType.SHIFT_MASK);
       const ctrl = !!(modifiers & Gdk.ModifierType.CONTROL_MASK);
+      if (presses >= 2 && !multi.active && !ctrl && !shift) {
+        presses = 1;
+        modifiers = 0;
+        try {
+          Gio.AppInfo.launch_default_for_uri(value, null);
+        } catch {
+          caption.label = 'Could not open file';
+        }
+        return;
+      }
       if (!multi.active && !ctrl && !shift) selected.clear();
       selected = selectFiles(files, selected, value, anchor, shift);
       if (!shift || !anchor) anchor = value;
       modifiers = 0;
+      presses = 1;
       draw();
     } else {
       send({copy: value});
@@ -327,6 +416,22 @@ multi.connect('toggled', () => {
 switcher.connect('clicked', () => {
   resetSelection();
   showingHistory = !showingHistory;
+  if (!showingHistory) {
+    searchQuery = '';
+    search.text = '';
+  }
+  draw();
+  if (showingHistory) search.grab_focus();
+});
+pauseBtn.connect('toggled', () => {
+  if (pauseBtn.active !== paused) {
+    paused = pauseBtn.active;
+    send({pause: paused});
+    draw();
+  }
+});
+search.connect('changed', () => {
+  searchQuery = search.text;
   draw();
 });
 undoClear.connect('clicked', () => {
@@ -408,11 +513,21 @@ function read(control: Gio.DataInputStream) {
       }
       const next = JSON.parse(line) as ClipboardData;
       theme(next.surface, next.tone);
-      const redraw = enabled !== next.enabled || showingHistory;
+      const nextPaused = !!next.paused;
+      const forceHistory = Boolean(next.showHistory && next.enabled);
+      const redraw =
+        enabled !== next.enabled ||
+        paused !== nextPaused ||
+        showingHistory ||
+        forceHistory;
       history = next.history;
+      pinned = new Set(next.pinned ?? []);
+      paused = nextPaused;
       enabled = next.enabled;
       if (!enabled) showingHistory = false;
+      else if (forceHistory) showingHistory = true;
       if (redraw) draw();
+      if (forceHistory) search.grab_focus();
       read(control);
     } catch {
       shutdown();
@@ -424,4 +539,5 @@ draw();
 const x11Time = Number(GLib.getenv('MIRAI_X11_TIME'));
 if (x11Time) win.present_with_time(x11Time);
 else win.present();
+if (showingHistory) search.grab_focus();
 loop.run();

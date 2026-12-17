@@ -54,6 +54,7 @@ export type CalendarEvent = {
   start: number;
   end: number;
   allDay: boolean;
+  link?: string;
 };
 
 export function taskError(item: Task) {

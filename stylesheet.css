@@ -303,7 +303,10 @@
   font-weight: 700;
 }
 .mirai-transport {
-  spacing: 18px;
+  spacing: 12px;
+}
+.mirai-transport-extra {
+  padding: 6px;
 }
 .mirai-play {
   border-radius: 20px;

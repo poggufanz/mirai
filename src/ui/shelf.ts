@@ -45,6 +45,7 @@ export class QuickShelf {
   private ocrNoticeText = label('', 'mirai-error', true);
   private rect = {x: 0, y: 0, width: 0};
   private visible = false;
+  private wantHistory = false;
 
   constructor(
     private settings: Gio.Settings,
@@ -181,14 +182,26 @@ export class QuickShelf {
     );
   }
 
+  openHistory() {
+    if (!this.history.enabled) return;
+    this.wantHistory = true;
+    if (this.channel) this.updateTray();
+  }
+
   private updateTray() {
-    this.channel?.send({
+    if (!this.channel) return;
+    const showHistory = this.wantHistory;
+    this.wantHistory = false;
+    this.channel.send({
       surface: this.surface,
       tone: this.tone,
       files: this.files,
       texts: this.texts,
       enabled: this.history.enabled,
-      history: this.history.items,
+      history: this.history.ordered,
+      pinned: this.history.pinned,
+      paused: this.history.paused,
+      showHistory,
     });
   }
 
@@ -200,6 +213,8 @@ export class QuickShelf {
       const count = this.files.length + this.texts.length;
       this.fileLabel.text = count ? 'File tray  ·  ' + count : 'File tray';
     } else if ('copy' in message && validText(message.copy)) copy(message.copy);
+    else if ('pin' in message && validText(message.pin)) this.history.togglePin(message.pin);
+    else if ('pause' in message) this.history.setPaused(!!message.pause);
     else if ('clear' in message) this.history.clear();
     else if ('remove' in message) this.history.clear(message.remove);
   }

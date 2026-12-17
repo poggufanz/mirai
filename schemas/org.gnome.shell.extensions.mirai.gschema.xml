@@ -10,6 +10,7 @@
     <key name="enable-shelf" type="b"><default>true</default><summary>Enable file shelf</summary></key>
     <key name="enable-timer" type="b"><default>true</default><summary>Enable focus timer</summary></key>
     <key name="hide-fullscreen" type="b"><default>true</default><summary>Hide in fullscreen</summary></key>
+    <key name="privacy-hide-capture" type="b"><default>true</default><summary>Hide notch during screenshots</summary></key>
     <key name="debug-state" type="s"><default>'live'</default><summary>Verification state hook</summary></key>
     <key name="enable-tasks" type="b"><default>true</default><summary>Tasks</summary></key>
     <key name="enable-water" type="b"><default>true</default><summary>Water tracking</summary></key>
@@ -83,5 +84,12 @@
     <key name="hidden-pages" type="as"><default>[]</default><summary>Hidden navigation items</summary></key>
     <key name="mirai-ask" type="as"><default>['&lt;Control&gt;&lt;Alt&gt;space']</default><summary>Ask Mirai keyboard shortcut</summary></key>
     <key name="mirai-ocr" type="as"><default>['&lt;Control&gt;&lt;Alt&gt;&lt;Shift&gt;t']</default><summary>Read text from a screen region</summary></key>
+    <key name="mirai-toggle" type="as"><default>[]</default><summary>Toggle Mirai drawer</summary></key>
+    <key name="mirai-clipboard" type="as"><default>[]</default><summary>Open Clipboard History</summary></key>
+    <key name="mirai-shelf" type="as"><default>[]</default><summary>Open File Shelf</summary></key>
+    <key name="mirai-media" type="as"><default>[]</default><summary>Open Media controls</summary></key>
+    <key name="mirai-hub" type="as"><default>[]</default><summary>Open Hub</summary></key>
+    <key name="mirai-calendar" type="as"><default>[]</default><summary>Open Calendar and Tasks</summary></key>
+    <key name="mirai-focus" type="as"><default>[]</default><summary>Open Focus timer</summary></key>
   </schema>
 </schemalist>

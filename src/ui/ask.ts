@@ -6,6 +6,8 @@ import {
   calculate,
   conversion,
   convert,
+  convertUnit,
+  isLiveExpression,
   question,
   readRates,
   translated,
@@ -186,26 +188,32 @@ export class Ask {
       this.result('', this.hint);
       resized = true;
     }
-    if (!this.busy && !this.translate && value.trim().endsWith('=')) {
+    if (!this.busy && !this.translate && isLiveExpression(value)) {
       this.life.after('quick', 140, () => this.quick(value.trim()));
     }
     if (!resized && this.actor.mapped) this.resize();
   }
 
   private quick(value: string) {
+    const unit = convertUnit(value);
+    if (unit) {
+      this.automatic = true;
+      this.result(format(unit.value) + ' ' + unit.unit, 'Converted locally');
+      return true;
+    }
     const request = conversion(value);
     if (request) {
       this.automatic = true;
       this.currency(request);
       return true;
     }
-    if (!value.endsWith('=')) return false;
+    if (!value.endsWith('=') && !isLiveExpression(value)) return false;
     const number = calculate(value);
     this.automatic = true;
     this.result(
       number === undefined ? '' : format(number),
       number === undefined
-        ? 'Check the expression. Use +, −, ×, ÷, %, ^ or parentheses.'
+        ? 'Check the expression. Use +, −, ×, ÷, %, ^, sqrt() or parentheses.'
         : 'Calculated locally',
     );
     return true;

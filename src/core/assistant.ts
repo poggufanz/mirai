@@ -3,6 +3,7 @@ export function calculate(text: string): number | undefined {
   const expression = text
     .trim()
     .replace(/=$/, '')
+    .replace(/(\d+(?:\.\d+)?)\s*%\s+(?:of|dari)\s+/gi, '($1%)*')
     .replace(/[×x]/gi, '*')
     .replace(/÷/g, '/')
     .replace(/−/g, '-');
@@ -18,6 +19,12 @@ export function calculate(text: string): number | undefined {
     return true;
   };
   function atom(): number {
+    skip();
+    if (/^sqrt\s*\(/i.test(expression.slice(index))) {
+      index += expression.slice(index).indexOf('(') + 1;
+      const inner = sum();
+      return take(')') && inner >= 0 ? Math.sqrt(inner) : NaN;
+    }
     if (take('(')) {
       const result = sum();
       return take(')') ? result : NaN;
@@ -52,6 +59,91 @@ export function calculate(text: string): number | undefined {
   }
   const answer = sum();
   return index === expression.length && Number.isFinite(answer) ? answer : undefined;
+}
+
+const linearUnits: Record<string, {group: string; factor: number; label: string}> = {
+  mm: {group: 'len', factor: 0.001, label: 'mm'},
+  cm: {group: 'len', factor: 0.01, label: 'cm'},
+  m: {group: 'len', factor: 1, label: 'm'},
+  km: {group: 'len', factor: 1000, label: 'km'},
+  in: {group: 'len', factor: 0.0254, label: 'in'},
+  inch: {group: 'len', factor: 0.0254, label: 'in'},
+  inches: {group: 'len', factor: 0.0254, label: 'in'},
+  ft: {group: 'len', factor: 0.3048, label: 'ft'},
+  feet: {group: 'len', factor: 0.3048, label: 'ft'},
+  yd: {group: 'len', factor: 0.9144, label: 'yd'},
+  mi: {group: 'len', factor: 1609.344, label: 'mi'},
+  mile: {group: 'len', factor: 1609.344, label: 'mi'},
+  miles: {group: 'len', factor: 1609.344, label: 'mi'},
+  mg: {group: 'mass', factor: 0.001, label: 'mg'},
+  g: {group: 'mass', factor: 1, label: 'g'},
+  kg: {group: 'mass', factor: 1000, label: 'kg'},
+  oz: {group: 'mass', factor: 28.349523125, label: 'oz'},
+  lb: {group: 'mass', factor: 453.59237, label: 'lb'},
+  lbs: {group: 'mass', factor: 453.59237, label: 'lb'},
+  ml: {group: 'vol', factor: 0.001, label: 'ml'},
+  l: {group: 'vol', factor: 1, label: 'L'},
+  liter: {group: 'vol', factor: 1, label: 'L'},
+  liters: {group: 'vol', factor: 1, label: 'L'},
+  gal: {group: 'vol', factor: 3.785411784, label: 'gal'},
+  b: {group: 'data', factor: 1, label: 'B'},
+  kb: {group: 'data', factor: 1024, label: 'KB'},
+  mb: {group: 'data', factor: 1024 ** 2, label: 'MB'},
+  gb: {group: 'data', factor: 1024 ** 3, label: 'GB'},
+  tb: {group: 'data', factor: 1024 ** 4, label: 'TB'},
+  s: {group: 'time', factor: 1, label: 's'},
+  sec: {group: 'time', factor: 1, label: 's'},
+  min: {group: 'time', factor: 60, label: 'min'},
+  mins: {group: 'time', factor: 60, label: 'min'},
+  h: {group: 'time', factor: 3600, label: 'h'},
+  hr: {group: 'time', factor: 3600, label: 'h'},
+  hrs: {group: 'time', factor: 3600, label: 'h'},
+  hour: {group: 'time', factor: 3600, label: 'h'},
+  hours: {group: 'time', factor: 3600, label: 'h'},
+  d: {group: 'time', factor: 86400, label: 'd'},
+  day: {group: 'time', factor: 86400, label: 'd'},
+  days: {group: 'time', factor: 86400, label: 'd'},
+};
+
+const tempUnits: Record<string, 'C' | 'F' | 'K'> = {
+  c: 'C',
+  '°c': 'C',
+  celsius: 'C',
+  f: 'F',
+  '°f': 'F',
+  fahrenheit: 'F',
+  k: 'K',
+  kelvin: 'K',
+};
+
+export function convertUnit(text: string): {value: number; unit: string} | undefined {
+  const found =
+    /^([+-]?\d+(?:[.,]\d+)?)\s*(°?[a-z]+)\s+(?:to|in|ke)\s+(°?[a-z]+)\s*=?$/i.exec(text.trim());
+  if (!found) return;
+  const amount = Number(found[1].replace(',', '.'));
+  if (!Number.isFinite(amount)) return;
+  const fromKey = found[2].toLowerCase();
+  const toKey = found[3].toLowerCase();
+  const tf = tempUnits[fromKey];
+  const tt = tempUnits[toKey];
+  if (tf && tt) {
+    const celsius = tf === 'C' ? amount : tf === 'F' ? ((amount - 32) * 5) / 9 : amount - 273.15;
+    const value = tt === 'C' ? celsius : tt === 'F' ? (celsius * 9) / 5 + 32 : celsius + 273.15;
+    return Number.isFinite(value) ? {value, unit: tt === 'K' ? 'K' : '°' + tt} : undefined;
+  }
+  const lf = linearUnits[fromKey];
+  const lt = linearUnits[toKey];
+  if (!lf || !lt || lf.group !== lt.group) return;
+  const value = (amount * lf.factor) / lt.factor;
+  return Number.isFinite(value) ? {value, unit: lt.label} : undefined;
+}
+
+export function isLiveExpression(text: string) {
+  const clean = text.trim();
+  if (!clean || clean.length > 240) return false;
+  if (clean.endsWith('=')) return true;
+  if (convertUnit(clean) || conversion(clean)) return true;
+  return /(?:\d.*[+\-*×x/÷^%()]|sqrt\s*\()/i.test(clean) && calculate(clean) !== undefined;
 }
 
 export type Conversion = {amount: number; from: string; to: string};

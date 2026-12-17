@@ -59,12 +59,46 @@ export function selectFiles(
   return next;
 }
 
+export function sortHistory(items: string[], pinned: string[]) {
+  const pinSet = new Set(pinned);
+  return [...pinned.filter((item) => items.includes(item)), ...items.filter((item) => !pinSet.has(item))];
+}
+
+export function filterHistory(items: string[], query: string) {
+  const clean = query.trim();
+  if (!clean) return items;
+  if (clean.length <= 120 && clean.startsWith('/')) {
+    const match = /^\/(.+)\/([gimsuy]*)$/.exec(clean);
+    if (match) {
+      try {
+        const flags = match[2].includes('i') ? match[2] : match[2] + 'i';
+        const re = new RegExp(match[1], flags.replace(/g/g, ''));
+        return items.filter((item) => re.test(item));
+      } catch {
+        // Fall through to plain substring search when the regex is incomplete or invalid.
+      }
+    }
+  }
+  const needle = clean.toLowerCase();
+  return items.filter((item) => item.toLowerCase().includes(needle));
+}
+
 export type SurfaceTone = 'dark' | 'light' | 'sky-deep';
 export type ShelfData = {files: string[]; texts: string[]};
 export type ClipboardData = {
   history: string[];
+  pinned?: string[];
+  paused?: boolean;
+  showHistory?: boolean;
   enabled: boolean;
   surface?: string;
   tone?: SurfaceTone;
 };
-export type TrayMessage = ShelfData | {copy: string} | {remove: string} | {clear: true} | {close: true};
+export type TrayMessage =
+  | ShelfData
+  | {copy: string}
+  | {remove: string}
+  | {pin: string}
+  | {pause: boolean}
+  | {clear: true}
+  | {close: true};

@@ -25,13 +25,15 @@ import {
   calculate,
   conversion,
   convert,
+  convertUnit,
+  isLiveExpression,
   question,
   readRates,
   translated,
   UndoBuffer,
   type ChatTurn,
 } from '../src/core/assistant';
-import {plainTextMime, remember, selectFiles, textLimit, validText} from '../src/core/files';
+import {filterHistory, plainTextMime, remember, selectFiles, sortHistory, textLimit, validText} from '../src/core/files';
 import {parseCalendar} from '../src/core/ical';
 import {lyricIndex, lyricKaraoke, parseLyrics} from '../src/core/lyrics';
 import {allPages, available, hubSections, pageFor, pages, widgetPair} from '../src/core/pages';
@@ -256,9 +258,16 @@ test('local math follows operator precedence and rejects invalid text and non-fi
   assert.equal(calculate('5x20% ='), 1);
   assert.equal(calculate('−3.5 + .5 ='), -3);
   assert.equal(calculate('2^-3='), 0.125);
+  assert.equal(calculate('sqrt(144) ='), 12);
+  assert.equal(calculate('15% of 240 ='), 36);
+  assert.equal(calculate('25% dari 800'), 200);
+  assert.equal(isLiveExpression('12 * 8'), true);
+  assert.equal(isLiveExpression('10 km to mi'), true);
+  assert.equal(isLiveExpression('hello world'), false);
   for (const input of [
     '=',
     '1/0=',
+    'sqrt(-4)=',
     'foo(2)=',
     '1+(2=',
     '2(2)=',
@@ -268,6 +277,18 @@ test('local math follows operator precedence and rejects invalid text and non-fi
     '('.repeat(300),
   ])
     assert.equal(calculate(input), undefined, input);
+});
+
+test('offline unit converter handles length, mass, volume, temperature, data and time', () => {
+  const miles = convertUnit('10 km to mi');
+  assert.ok(miles && miles.unit === 'mi' && Math.abs(miles.value - 6.21371) < 0.001);
+  assert.deepEqual(convertUnit('100 C to F'), {value: 212, unit: '°F'});
+  assert.deepEqual(convertUnit('32 f ke c'), {value: 0, unit: '°C'});
+  assert.deepEqual(convertUnit('2.5 kg in g'), {value: 2500, unit: 'g'});
+  assert.deepEqual(convertUnit('1 gb to mb'), {value: 1024, unit: 'MB'});
+  assert.deepEqual(convertUnit('2 hours to min'), {value: 120, unit: 'min'});
+  assert.equal(convertUnit('10 km to kg'), undefined);
+  assert.equal(convertUnit('hello to world'), undefined);
 });
 
 test('exchange conversion handles lowercase, decimals, fallback providers and unsupported symbols', () => {
@@ -361,6 +382,10 @@ test('history rejects sensitive markers, huge UTF-8 data, URI lists, whitespace 
   assert.equal(validText('a\0b'), false);
   assert.deepEqual(remember(['two', 'one'], 'one', 2), ['one', 'two']);
   assert.deepEqual(remember(['two', 'one'], 'three', 2), ['three', 'two']);
+  assert.deepEqual(sortHistory(['a', 'b', 'c'], ['c', 'missing']), ['c', 'a', 'b']);
+  assert.deepEqual(filterHistory(['Hello World', 'API_KEY=123', 'Meeting notes'], 'api_key'), ['API_KEY=123']);
+  assert.deepEqual(filterHistory(['Hello World', 'API_KEY=123', 'Meeting notes'], '/\\d{3}$/'), ['API_KEY=123']);
+  assert.deepEqual(filterHistory(['[broken', 'normal'], '/[unclosed/'), []);
 });
 
 test('synced lyric parser recognizes multiple tags, fractional and empty lines, and reverse seeks', () => {
@@ -524,15 +549,31 @@ test('calendar parses local dates, IANA time zones and recurring exceptions with
     'DTSTART:20261220T090000Z',
     'DTEND:20261220T100000Z',
     'SUMMARY:Important meeting',
+    'X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:zoom',
+    'DTSTART:20261221T090000Z',
+    'DTEND:20261221T100000Z',
+    'SUMMARY:Zoom sync',
+    'DESCRIPTION:Join at https://us02web.zoom.us/j/1234567890 now',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:unsafe',
+    'DTSTART:20261222T090000Z',
+    'DTEND:20261222T100000Z',
+    'SUMMARY:Untrusted link',
+    'URL:https://example.com/meet.google.com/fake',
     'END:VEVENT',
     'END:VCALENDAR',
     '',
   );
   const parsed = parseCalendar(noisy.join('\r\n'), Date.UTC(2026, 11, 15), Date.UTC(2027, 11, 15));
-  assert.ok(
-    parsed.some((e) => e.title === 'Important meeting'),
-    'Legitimate event was starved by earlier recurring series',
-  );
+  const important = parsed.find((e) => e.title === 'Important meeting');
+  assert.ok(important, 'Legitimate event was starved by earlier recurring series');
+  assert.equal(important.link, 'https://meet.google.com/abc-defg-hij');
+  assert.equal(parsed.find((e) => e.title === 'Zoom sync')?.link, 'https://us02web.zoom.us/j/1234567890');
+  assert.equal(parsed.find((e) => e.title === 'Untrusted link')?.link, undefined);
 });
 
 test('events ending at midnight stay on the preceding day and zero-length events are visible', () => {

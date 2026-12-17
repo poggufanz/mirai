@@ -163,6 +163,12 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   toggle(behavior, 'hide-fullscreen', 'Hide in fullscreen', 'Hide when any display is fullscreen');
   toggle(
     behavior,
+    'privacy-hide-capture',
+    'Hide during screenshots',
+    'Automatically hide the notch while the GNOME screenshot tool is open',
+  );
+  toggle(
+    behavior,
     'battery-saver',
     'Battery saver',
     'Reduce animations and disable background blur while discharging',
@@ -394,8 +400,15 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Click Set to record a key combination. Press Backspace to clear or Escape to cancel.',
   );
   for (const [key, name] of [
+    ['mirai-toggle', 'Toggle drawer'],
     ['mirai-ask', 'Ask Mirai'],
     ['mirai-ocr', 'Smart OCR'],
+    ['mirai-clipboard', 'Clipboard history'],
+    ['mirai-shelf', 'File shelf'],
+    ['mirai-media', 'Media controls'],
+    ['mirai-hub', 'Hub'],
+    ['mirai-calendar', 'Calendar and tasks'],
+    ['mirai-focus', 'Focus timer'],
   ]) {
     const row = new Adw.ActionRow({title: name});
     const cap = new Gtk.ShortcutLabel({

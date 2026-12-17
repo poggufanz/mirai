@@ -11,6 +11,18 @@ const iface = 'org.mpris.MediaPlayer2.Player';
 const prefix = 'org.mpris.MediaPlayer2.';
 const now = () => GLib.get_monotonic_time() / 1e6;
 
+export type LoopStatus = 'None' | 'Track' | 'Playlist';
+
+export function nextLoop(status?: LoopStatus): LoopStatus {
+  if (status === 'Playlist') return 'Track';
+  if (status === 'Track') return 'None';
+  return 'Playlist';
+}
+
+function asLoop(value: unknown): LoopStatus | undefined {
+  return value === 'None' || value === 'Track' || value === 'Playlist' ? value : undefined;
+}
+
 export type Media = ReturnType<typeof metadata> & {
   playing: boolean;
   position: number;
@@ -18,6 +30,10 @@ export type Media = ReturnType<typeof metadata> & {
   previous: boolean;
   next: boolean;
   toggle: boolean;
+  shuffle?: boolean;
+  loop?: LoopStatus;
+  canShuffle?: boolean;
+  canLoop?: boolean;
 };
 type Player = {
   name: string;
@@ -189,6 +205,7 @@ export class MprisController {
               : !player.playing
                 ? player.data.toggle
                 : true;
+          const nextLoopStatus = asLoop(changed.LoopStatus);
           player.data = {
             ...player.data,
             ...(nextSong ?? {}),
@@ -199,6 +216,10 @@ export class MprisController {
               typeof changed.CanGoPrevious === 'boolean' ? changed.CanGoPrevious : player.data.previous,
             next: typeof changed.CanGoNext === 'boolean' ? changed.CanGoNext : player.data.next,
             toggle: !!(nextPlaying ? canPause : canPlay),
+            shuffle: typeof changed.Shuffle === 'boolean' ? changed.Shuffle : player.data.shuffle,
+            canShuffle: typeof changed.Shuffle === 'boolean' ? true : player.data.canShuffle,
+            loop: nextLoopStatus ?? player.data.loop,
+            canLoop: nextLoopStatus !== undefined ? true : player.data.canLoop,
           };
           player.scope.cancel('sync');
           this.publish();
@@ -266,6 +287,7 @@ export class MprisController {
       player.stamp = now();
       player.rate = Number(p.Rate ?? 1);
       player.failures = 0;
+      const loopStatus = asLoop(p.LoopStatus);
       player.data =
         p.PlaybackStatus === 'Stopped'
           ? undefined
@@ -277,6 +299,10 @@ export class MprisController {
               previous: !!p.CanGoPrevious,
               next: !!p.CanGoNext,
               toggle: !!(playing ? p.CanPause : p.CanPlay),
+              shuffle: typeof p.Shuffle === 'boolean' ? p.Shuffle : undefined,
+              canShuffle: typeof p.Shuffle === 'boolean',
+              loop: loopStatus,
+              canLoop: loopStatus !== undefined,
             };
     } catch {
       // A player can exit while replying or export the interface after acquiring its name.
@@ -309,19 +335,41 @@ export class MprisController {
       });
   }
 
-  async control(method: 'PlayPause' | 'Pause' | 'Next' | 'Previous' | 'SetPosition', fraction = 0) {
+  async control(
+    method: 'PlayPause' | 'Pause' | 'Next' | 'Previous' | 'SetPosition' | 'Seek' | 'Shuffle' | 'Loop',
+    value = 0,
+  ) {
     const p = this.active;
     if (!p?.data) return;
-    let args = null;
+    let dbusMethod: string = method;
+    let targetIface = iface;
+    let args: GLib.Variant | null = null;
     if (method === 'SetPosition') {
       if (!p.data.seekable) return;
       args = new GLib.Variant('(ox)', [
         p.data.track,
-        Math.round(p.data.length * clamp(fraction, 0, 1) * 1e6),
+        Math.round(p.data.length * clamp(value, 0, 1) * 1e6),
+      ]);
+    } else if (method === 'Seek') {
+      if (!p.data.seekable) return;
+      args = new GLib.Variant('(x)', [Math.round(value * 1e6)]);
+    } else if (method === 'Shuffle') {
+      if (!p.data.canShuffle) return;
+      dbusMethod = 'Set';
+      targetIface = props;
+      args = new GLib.Variant('(ssv)', [iface, 'Shuffle', new GLib.Variant('b', !p.data.shuffle)]);
+    } else if (method === 'Loop') {
+      if (!p.data.canLoop) return;
+      dbusMethod = 'Set';
+      targetIface = props;
+      args = new GLib.Variant('(ssv)', [
+        iface,
+        'LoopStatus',
+        new GLib.Variant('s', nextLoop(p.data.loop)),
       ]);
     }
     try {
-      await this.call(p, method, args);
+      await this.call(p, dbusMethod, args, targetIface);
       p.scope.after('sync', 140, () => void this.refresh(p));
     } catch {
       /* Players can vanish between button press and dispatch. */
