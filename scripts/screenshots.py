@@ -24,7 +24,7 @@ sheet = Image.new('RGB', (1104, 1060), '#292d39')
 views = ['idle', 'media', 'expanded', 'volume', 'brightness', 'battery',
          'notification', 'live-notification', 'shelf', 'file', 'hover', 'long-track', 'wide-clock', 'calendar', 'focus', 'fullscreen', 'clock-12h', 'task-editor', 'tasks', 'timer', 'water', 'prayer', 'today', 'widgets', 'floating',
          'math', 'ask', 'translate', 'weather', 'ocr', 'ocr-preview',
-         'multi', 'selected', 'text-card', 'clipboard', 'lyrics', 'lyric-bar',
+         'multi', 'selected', 'text-card', 'clipboard', 'lyrics', 'split-lyrics', 'lyric-bar',
          'hub', 'hub-album', 'week', 'moon', 'full-calendar', 'keyboard', 'task-reminder', 'panel-24', 'panel-28', 'panel-36', 'panel-44',
          'warm-album', 'tasks-album', 'shelf-album', 'ask-album',
          'translate-ready', 'nav-rest', 'nav-media', 'nav-hub', 'nav-calendar', 'nav-shelf', 'nav-ai']
@@ -97,13 +97,18 @@ for name in ('shelf', 'shelf-album', 'ocr-preview', 'file', 'reopened-shelf', 'm
     else:
         frame = capture(name)
     tray = frame.crop((left + 10, top + 2, left + rect['width'] - 10, top + rect['tray'] - 19))
-    if sum(tray.convert('L').histogram()[125:]) < 200:
+    luma = tray.convert('L').histogram()
+    light = sum(luma[180:]) > sum(luma[:125])
+    ink = sum(luma[:130]) if light else sum(luma[125:])
+    if ink < 200:
         raise SystemExit(f'GTK text or controls obscured in {name}')
     # Ignore the toolbar and entry. The drop hint or the first file card
     # must be painted on the initial frame, before any interaction.
     if name in ('shelf', 'shelf-album', 'ocr-preview', 'file', 'reopened-shelf'):
         content = tray.crop((18, 43, 320, 112))
-        if sum(content.convert('L').histogram()[125:]) < 100:
+        cluma = content.convert('L').histogram()
+        cink = sum(cluma[:130]) if light else sum(cluma[125:])
+        if cink < 100:
             raise SystemExit(f'Empty GTK content area in {name}')
 
 

@@ -208,7 +208,7 @@ test('secondary text keeps 4.5:1 contrast on glass over a white desktop', () => 
   // maxima at once. Composite a 9% white card over both ends of the gradient.
   const [r, g, b] = charcoal;
   for (const frosted of [true, false]) {
-    for (const rgba of Object.values(paint([r + 23, g + 23, b + 23], frosted))) {
+    for (const rgba of Object.values(paint([r + 23, g + 23, b + 23], frosted, frosted ? 'glass' : 'classic'))) {
       const channels = rgba.slice(5, -1).split(',').map(Number);
       const alpha = channels.pop()!;
       const card = channels.map((value) => (value * alpha + 255 * (1 - alpha)) * 0.91 + 255 * 0.09);
@@ -216,6 +216,31 @@ test('secondary text keeps 4.5:1 contrast on glass over a white desktop', () => 
       assert.ok(contrast >= 4.5, 'Insufficient contrast ' + contrast + ' on ' + rgba);
     }
   }
+  const lightMuted = css.match(/\.mirai-notch\.mirai-light \.mirai-muted,[^{]+\{\s*color:\s*#([a-f0-9]{6})/i);
+  assert.ok(lightMuted);
+  const lightInk = luminance(lightMuted[1].match(/../g)!.map((pair) => parseInt(pair, 16)));
+  for (const style of ['sky-glass', 'sky-solid'] as const) {
+    for (const rgba of Object.values(paint(fallbackTint, style === 'sky-glass', style))) {
+      const channels = rgba.slice(5, -1).split(',').map(Number);
+      const alpha = channels.pop()!;
+      for (const backdrop of [0, 255]) {
+        const bg = channels.map((value) => value * alpha + backdrop * (1 - alpha));
+        const contrast = (luminance(bg) + 0.05) / (lightInk + 0.05);
+        assert.ok(contrast >= 4.5, 'Insufficient light contrast ' + contrast + ' on ' + style + ' ' + rgba);
+      }
+    }
+  }
+  const deepMuted = css.match(/\.mirai-sky-deep \.mirai-muted,[^{]+\{\s*color:\s*#([a-f0-9]{6})/i);
+  assert.ok(deepMuted);
+  const deepText = luminance(deepMuted[1].match(/../g)!.map((pair) => parseInt(pair, 16)));
+  for (const rgba of Object.values(paint(fallbackTint, false, 'sky-deep'))) {
+    const channels = rgba.slice(5, -1).split(',').map(Number);
+    const alpha = channels.pop()!;
+    const bg = channels.map((value) => value * alpha + 255 * (1 - alpha));
+    const contrast = (deepText + 0.05) / (luminance(bg) + 0.05);
+    assert.ok(contrast >= 4.5, 'Insufficient sky-deep contrast ' + contrast + ' on ' + rgba);
+  }
+  assert.equal(paint(fallbackTint, false, 'black').top, 'rgba(0, 0, 0, 1)');
 });
 
 test('widget pairs are deterministic after settings migrations', () => {

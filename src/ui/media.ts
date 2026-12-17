@@ -1,6 +1,7 @@
-import {column, motionAllowed} from './compat';
+import {column, motionAllowed, pop, slideIn} from './compat';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 import type {Lyrics} from '../core/services';
@@ -21,17 +22,167 @@ import {
   stack,
 } from './widgets';
 
+class Marquee {
+  readonly actor = new St.Widget({
+    clip_to_allocation: true,
+    x_expand: true,
+    layout_manager: new Clutter.BinLayout(),
+  });
+  private track = new St.BoxLayout({x_expand: true, x_align: Clutter.ActorAlign.FILL});
+  private primary: St.Label;
+  private spacer = new St.Widget({visible: false});
+  private clone: St.Label;
+  private life = new Lifetime();
+  private timeline?: Clutter.Timeline;
+  private scrolling = false;
+  private value = '';
+
+  constructor(
+    style: string,
+    private wrapDefault = false,
+  ) {
+    this.primary = label('', style, wrapDefault);
+    this.clone = label('', style, false);
+    this.clone.visible = false;
+    this.clone.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    this.track.add_child(this.primary);
+    this.track.add_child(this.spacer);
+    this.track.add_child(this.clone);
+    this.actor.add_child(this.track);
+    this.actor.connect('notify::mapped', () => {
+      if (!this.actor.mapped) this.stop();
+      else this.life.after('sync', 16, () => this.sync());
+    });
+    this.actor.connect('notify::allocation', () => {
+      if (this.scrolling && this.actor.mapped) this.life.after('sync', 16, () => this.sync());
+    });
+  }
+
+  get text() {
+    return this.value;
+  }
+
+  set text(next: string) {
+    if (this.value === next) return;
+    this.value = next;
+    this.primary.text = next;
+    this.clone.text = next;
+    this.stop();
+    if (this.actor.mapped) this.life.after('sync', 16, () => this.sync());
+  }
+
+  set visible(show: boolean) {
+    this.actor.visible = show;
+    if (!show) this.stop();
+    else if (this.actor.mapped) this.life.after('sync', 16, () => this.sync());
+  }
+
+  setMode(scroll: boolean) {
+    if (this.scrolling === scroll) return;
+    this.scrolling = scroll;
+    this.actor.width = scroll ? 0 : -1;
+    this.track.x_align = scroll ? Clutter.ActorAlign.START : Clutter.ActorAlign.FILL;
+    this.primary.clutter_text.set_line_wrap(!scroll && this.wrapDefault);
+    this.primary.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    this.stop();
+    if (this.actor.mapped) this.life.after('sync', 16, () => this.sync());
+  }
+
+  sync() {
+    if (this.life.closed || !this.scrolling || !this.actor.mapped || !this.actor.visible || !this.value) {
+      this.stop();
+      if (!this.scrolling) this.primary.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+      return;
+    }
+    const available = this.actor.width;
+    if (available <= 0) return;
+    const textWidth = this.primary.get_preferred_width(-1)[1];
+    if (textWidth <= available + 1) {
+      this.stop();
+      this.primary.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+      return;
+    }
+    if (!motionAllowed()) {
+      this.stop();
+      this.primary.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+      return;
+    }
+    this.primary.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const gap = Math.round(28 * factor);
+    const distance = textWidth + gap;
+    const pauseMs = 1200;
+    const moveMs = Math.max(2500, Math.round((distance / (32 * factor)) * 1000));
+    const totalMs = pauseMs + moveMs;
+    if (this.timeline && this.spacer.width === gap && this.timeline.get_duration() === totalMs) return;
+    this.stop();
+    this.spacer.width = gap;
+    this.spacer.visible = true;
+    this.clone.visible = true;
+    const timeline = (this.timeline = Clutter.Timeline.new_for_actor(this.actor, totalMs));
+    timeline.set_repeat_count(-1);
+    const pauseShare = pauseMs / totalMs;
+    timeline.connect('new-frame', () => {
+      const progress = timeline.get_progress();
+      this.track.translation_x =
+        progress <= pauseShare ? 0 : -distance * ((progress - pauseShare) / (1 - pauseShare));
+    });
+    timeline.start();
+  }
+
+  stop() {
+    this.life.cancel('sync');
+    this.timeline?.stop();
+    this.timeline = undefined;
+    this.track.translation_x = 0;
+    this.spacer.visible = false;
+    this.clone.visible = false;
+  }
+
+  destroy() {
+    this.stop();
+    this.life.close();
+  }
+}
+
 export class MediaCard {
-  readonly actor = new St.BoxLayout({...column, style_class: 'mirai-player'});
+  readonly actor = new St.BoxLayout({style_class: 'mirai-media-split', x_expand: true});
+  private leftCol = new St.BoxLayout({
+    ...column,
+    style_class: 'mirai-player',
+    x_expand: true,
+    clip_to_allocation: true,
+  });
+  private divider = new St.Widget({style_class: 'mirai-split-divider', y_expand: true, visible: false});
+  private rightCol = new St.BoxLayout({
+    ...column,
+    style_class: 'mirai-split-right',
+    x_expand: true,
+    y_align: center,
+    clip_to_allocation: true,
+    visible: false,
+  });
+  private headerScroll = new St.ScrollView({
+    x_expand: true,
+    y_align: center,
+    style_class: 'mirai-scroll',
+    hscrollbar_policy: St.PolicyType.NEVER,
+    overlay_scrollbars: true,
+  });
   private art = icon('audio-x-generic-symbolic', 56);
   readonly small = icon('audio-x-generic-symbolic', 20);
-  private title = label('', 'mirai-title', true);
-  private artist = label('', 'mirai-muted', true);
+  private title = new Marquee('mirai-title', true);
+  private artist = new Marquee('mirai-muted', true);
   private seek = new Slider(0);
   private elapsed = label('0:00', 'mirai-caption');
   private duration = label('0:00', 'mirai-caption');
   readonly waves = new St.BoxLayout({style_class: 'mirai-wave', y_align: center, height: 20});
   private transport = new St.BoxLayout({style_class: 'mirai-transport', x_align: center});
+  private lyricsToggle = iconButton('Toggle lyrics pane', 'user-available-symbolic', () => {
+    this.showSplitLyrics = !this.showSplitLyrics;
+    this.applySplit();
+    this.resize();
+  });
   private previous = iconButton('Previous', 'media-skip-backward-symbolic', () => this.command('Previous'));
   private play = iconButton(
     'Play',
@@ -44,12 +195,14 @@ export class MediaCard {
   private syncing = false;
   private dragging = false;
   private editing = false;
+  private split = false;
+  private showSplitLyrics = true;
   private wave?: Clutter.Timeline;
   private lastTrack?: string;
   private sink = new Lifetime();
   private volume = new Slider(0);
   private sound = row(icon('audio-volume-high-symbolic', 15), this.volume);
-  private source = label('', 'mirai-caption');
+  private source = new Marquee('mirai-caption', false);
   private cover = button('Switch player', () => this.cycle(), 'mirai-cover');
   private lyricLines = stack('mirai-lyrics');
   private lyricBody = stack();
@@ -77,26 +230,19 @@ export class MediaCard {
       bar.set_pivot_point(0.5, 0.5);
       this.waves.add_child(bar);
     }
-    const header = new St.BoxLayout({style_class: 'mirai-media-row'});
+    const header = new St.BoxLayout({style_class: 'mirai-media-row', clip_to_allocation: true});
     this.art.add_style_class_name('mirai-art');
     this.cover.set_child(this.art);
     header.add_child(this.cover);
-    const copy = new St.BoxLayout({...column, style_class: 'mirai-copy'});
-    copy.add_child(this.title);
-    copy.add_child(this.artist);
-    copy.add_child(this.source);
-    const scroll = new St.ScrollView({
-      x_expand: true,
-      y_align: center,
-      style_class: 'mirai-scroll',
-      hscrollbar_policy: St.PolicyType.NEVER,
-      overlay_scrollbars: true,
-    });
-    scroll.set_child(copy);
-    header.add_child(scroll);
-    this.actor.add_child(header);
+    const copy = new St.BoxLayout({...column, style_class: 'mirai-copy', x_expand: true});
+    copy.add_child(this.title.actor);
+    copy.add_child(this.artist.actor);
+    copy.add_child(this.source.actor);
+    this.headerScroll.set_child(copy);
+    header.add_child(this.headerScroll);
+    this.leftCol.add_child(header);
     this.lyricBody.add_child(this.lyricButton);
-    this.actor.add_child(this.lyricBox);
+    this.leftCol.add_child(this.lyricBox);
     const timeline = new St.BoxLayout({style_class: 'mirai-media-row'});
     this.seek.y_align = center;
     this.seek.accessible_name = 'Playback position';
@@ -104,12 +250,17 @@ export class MediaCard {
     timeline.add_child(this.elapsed);
     timeline.add_child(this.seek);
     timeline.add_child(this.duration);
-    this.actor.add_child(timeline);
+    this.leftCol.add_child(timeline);
+    this.lyricsToggle.visible = false;
+    this.transport.add_child(this.lyricsToggle);
     this.transport.add_child(this.previous);
     this.transport.add_child(this.play);
     this.transport.add_child(this.next);
-    this.actor.add_child(this.transport);
-    this.actor.add_child(this.sound);
+    this.leftCol.add_child(this.transport);
+    this.leftCol.add_child(this.sound);
+    this.actor.add_child(this.leftCol);
+    this.actor.add_child(this.divider);
+    this.actor.add_child(this.rightCol);
     this.volume.add_style_class_name('mirai-seek');
     this.volume.accessible_name = 'Output volume';
     const mixer = getMixerControl();
@@ -186,27 +337,71 @@ export class MediaCard {
     timeline.start();
   }
 
-  lyrics(data: Lyrics, source: string, count: number) {
+  private applySplit() {
+    const dual = this.split && this.showSplitLyrics;
+    this.lyricsToggle.visible = this.split;
+    this.lyricsToggle.checked = dual;
+    this.divider.visible = dual;
+    this.rightCol.visible = dual;
+    this.leftCol.style_class = this.split ? 'mirai-split-left' : 'mirai-player';
+    this.transport.style_class = this.split ? 'mirai-transport mirai-split-transport' : 'mirai-transport';
+    this.lyricLines.style_class = dual ? 'mirai-lyrics mirai-split-lyrics' : 'mirai-lyrics';
+    this.leftCol.width = dual ? 0 : -1;
+    this.rightCol.width = dual ? 0 : -1;
+    this.headerScroll.width = dual ? 0 : -1;
+    this.headerScroll.vscrollbar_policy = dual ? St.PolicyType.NEVER : St.PolicyType.AUTOMATIC;
+    this.title.setMode(dual);
+    this.artist.setMode(dual);
+    this.source.setMode(dual);
+    this.lyricBox.style = dual ? 'max-height: 158px;' : 'max-height: 124px;';
+    const parent = this.lyricBox.get_parent();
+    if (dual) {
+      if (parent !== this.rightCol) {
+        parent?.remove_child(this.lyricBox);
+        this.rightCol.add_child(this.lyricBox);
+      }
+    } else if (parent !== this.leftCol) {
+      parent?.remove_child(this.lyricBox);
+      this.leftCol.insert_child_at_index(this.lyricBox, 1);
+    }
+  }
+
+  lyrics(data: Lyrics, source: string, count: number, split = false, lyricsEnabled = true) {
+    if (this.split !== split) {
+      this.split = split;
+      if (split) this.showSplitLyrics = true;
+      this.lastLyric = '';
+    }
+    this.applySplit();
     this.cover.reactive = this.cover.can_focus = count > 1;
     this.source.visible = count > 1;
     this.source.text = count > 1 ? source + '  ·  Click artwork to switch' : '';
 
     const {lines, index, status} = data;
+    const dual = this.split && this.showSplitLyrics;
     const start = Math.max(0, Math.min(index - 1, lines.length - 3));
     const text = lines.slice(start, start + 3);
-    const key = JSON.stringify([text, index, status]);
+    const hint = dual && !lines.length && !status && !lyricsEnabled ? 'Turn on Synced lyrics in Preferences.' : '';
+    const key = JSON.stringify([text, index, status, hint, dual, this.wrapLyrics]);
     if (this.lastLyric === key) return;
     this.lastLyric = key;
     this.lyricLines.destroy_all_children();
-    this.lyricBox.visible = !!(lines.length || status);
-    this.lyricButton.reactive = this.lyricButton.can_focus = !!text.length;
+    this.lyricBox.visible = dual || !!(lines.length || status);
+    this.lyricBox.vscrollbar_policy = dual && lines.length ? St.PolicyType.NEVER : St.PolicyType.AUTOMATIC;
+    this.lyricButton.reactive = this.lyricButton.can_focus = !dual && !!text.length;
     this.lyricButton.accessible_name = this.wrapLyrics ? 'Show three lines' : 'Wrap lyrics';
     this.lyricBody.vadjustment.value = 0;
-    if (status) this.lyricLines.add_child(label(status, 'mirai-muted', true));
+    if (status || hint) this.lyricLines.add_child(label(status || hint, 'mirai-muted', true));
     for (const line of text) {
-      const style = line === lines[index] ? 'mirai-lyric mirai-accent' : 'mirai-lyric';
+      const active = line === lines[index];
       const value = line.text || '♪';
-      this.lyricLines.add_child(this.wrapLyrics ? label(value, style, true) : singleLine(value, style));
+      const item = dual
+        ? label(value, active ? 'mirai-split-current' : 'mirai-split-dim', true)
+        : this.wrapLyrics
+          ? label(value, active ? 'mirai-lyric mirai-accent' : 'mirai-lyric', true)
+          : singleLine(value, active ? 'mirai-lyric mirai-accent' : 'mirai-lyric');
+      this.lyricLines.add_child(item);
+      if (active) slideIn(item, 6, 220);
     }
   }
 
@@ -229,11 +424,17 @@ export class MediaCard {
       this.editing = false;
       this.title.text = m.title;
       this.artist.text = m.artist;
+      slideIn(this.title.actor, 6, 210);
+      slideIn(this.artist.actor, 6, 230);
+      pop(this.art, 1.035, 210);
     }
-    this.play.accessible_name = m.playing ? 'Pause' : 'Play';
+    const nextPlay = m.playing ? 'Pause' : 'Play';
+    const playChanged = this.play.accessible_name !== nextPlay;
+    this.play.accessible_name = nextPlay;
     (this.play.get_child() as St.Icon).icon_name = m.playing
       ? 'media-playback-pause-symbolic'
       : 'media-playback-start-symbolic';
+    if (playChanged) pop(this.play, 1.06, 200);
     for (const [b, enabled] of [
       [this.play, m.toggle],
       [this.previous, m.previous],
@@ -248,13 +449,21 @@ export class MediaCard {
       this.seek.value = clamp(m.position / m.length, 0, 1);
       this.syncing = false;
     }
-    this.elapsed.text = formatTime(this.dragging ? m.length * this.seek.value : m.position);
-    this.duration.text = m.length ? formatTime(m.length) : 'Live';
+    const current = this.dragging ? m.length * this.seek.value : m.position;
+    this.elapsed.text = formatTime(current);
+    this.duration.text = m.length
+      ? this.split
+        ? '-' + formatTime(Math.max(0, m.length - current))
+        : formatTime(m.length)
+      : 'Live';
   }
 
   destroy() {
     this.scope.close();
     this.sink.close();
+    this.title.destroy();
+    this.artist.destroy();
+    this.source.destroy();
     this.animate(false, false);
   }
 }

@@ -3,11 +3,12 @@ import St from 'gi://St';
 import Pango from 'gi://Pango';
 import {BarLevel} from 'resource:///org/gnome/shell/ui/barLevel.js';
 import {clamp} from '../core/format';
-import {charcoal, glassTopAlpha} from '../core/surface';
+import {barPaint, isLightAppearance, normalizeAppearance, type Appearance} from '../core/surface';
 import type {Hud} from '../core/system';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import type {PopupMenu} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Lifetime} from '../core/lifetime';
+import {pop, slideIn} from './compat';
 import {button, center, icon, label} from './widgets';
 import type {MediaCard} from './media';
 import type {Destination} from '../core/pages';
@@ -36,7 +37,8 @@ export class DateBar {
   private calendar = icon('x-office-calendar-symbolic', 15);
   private ring = new St.DrawingArea({x_align: center, y_align: center});
   private progress = 0;
-  private appearance = 'classic';
+  private appearance: Appearance = 'sky-solid';
+  private frosted = false;
   private leftTab: Destination = 'shelf';
   private rightTab: Destination = 'expanded';
   private hud?: Hud;
@@ -46,11 +48,14 @@ export class DateBar {
   private hudReadout = new St.BoxLayout({style_class: 'mirai-hud', y_align: center, x_align: center});
   private hudDetail = label('', 'mirai-caption');
   private meter = new BarLevel({y_align: center});
-  private shoulder = 0;
+  shoulder = 0;
+  private drawerSpan = 0;
   private radius = 0;
   private compact = true;
   private active = false;
+  private alive = true;
   private fullscreen = false;
+  private onAlign?: () => void;
 
   constructor(
     private card: MediaCard,
@@ -65,6 +70,10 @@ export class DateBar {
       text.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
     this.host.add_child(this.background);
     this.host.add_child(this.row);
+    this.host.connect('destroy', () => {
+      this.alive = false;
+      this.life.close();
+    });
     for (const [b, children] of [
       [this.left, [this.utility, card.waves, this.hudBox, this.ring, this.line]],
       [this.right, [this.music, card.small, this.time, this.hudReadout]],
@@ -85,6 +94,9 @@ export class DateBar {
         stack.add_child(child);
       }
       b.set_child(stack);
+      b.connect('notify::hover', () => {
+        if (b.hover) pop(stack, 1.05, 190);
+      });
     }
     this.row.add_child(this.left);
     this.row.add_child(this.right);
@@ -92,12 +104,15 @@ export class DateBar {
       const cr = area.get_context();
       const [w, h] = area.get_surface_size();
       const radius = Math.max(0, Math.min(w, h) / 2 - 2);
+      const light = isLightAppearance(this.appearance);
       cr.setLineWidth(Math.max(2, w / 10));
       cr.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
-      cr.setSourceRGBA(0.65, 0.72, 1, 0.22);
+      if (light) cr.setSourceRGBA(0.08, 0.24, 0.48, 0.22);
+      else cr.setSourceRGBA(0.65, 0.72, 1, 0.22);
       cr.stroke();
       cr.arc(w / 2, h / 2, radius, -Math.PI / 2, Math.PI * (2 * this.progress - 0.5));
-      cr.setSourceRGBA(0.56, 0.93, 0.8, 1);
+      if (light) cr.setSourceRGBA(0.05, 0.34, 0.7, 1);
+      else cr.setSourceRGBA(0.56, 0.93, 0.8, 1);
       cr.stroke();
       cr.$dispose();
     });
@@ -108,7 +123,11 @@ export class DateBar {
       const inset = floating ? height * 0.09 : 0;
       const h = height - 2 * inset;
       cr.translate(0, inset);
-      const r = Math.min(this.shoulder, h / 2, w / 4);
+      const r = Math.min(
+        this.compact ? this.shoulder : Math.max(this.shoulder, (w - this.drawerSpan) / 2),
+        h / 2,
+        w / 4,
+      );
       const c = floating ? h / 2 : this.compact ? Math.min(this.radius, h - r, w / 4) : 0;
       if (floating) {
         cr.moveTo(r + c, 0);
@@ -128,15 +147,11 @@ export class DateBar {
         cr.curveTo(w - r, r * 0.38, w - r * 0.62, 0, w, 0);
       }
       cr.closePath();
-      cr.setSourceRGBA(
-        charcoal[0] / 255,
-        charcoal[1] / 255,
-        charcoal[2] / 255,
-        this.appearance === 'glass' ? glassTopAlpha : 1,
-      );
+      const colors = barPaint(this.appearance, this.frosted);
+      cr.setSourceRGBA(...colors.fill);
       cr.fillPreserve();
       if (this.compact) {
-        cr.setSourceRGBA(0.73, 0.81, 1, 0.17);
+        cr.setSourceRGBA(...colors.stroke);
         cr.setLineWidth(1.7);
         cr.stroke();
       }
@@ -145,6 +160,7 @@ export class DateBar {
   }
 
   mount(sync: () => void, hover: () => void, align: () => void) {
+    this.onAlign = align;
     const {date, host, menu, life} = this;
     const slot = date.container;
     const expand = date.x_expand;
@@ -176,7 +192,7 @@ export class DateBar {
       date,
       date.connect('notify::width', () => life.after('measure', 1, sync)),
     );
-    for (const actor of [slot, slot.get_parent()!])
+    for (const actor of [host, slot, slot.get_parent()!])
       life.signal(
         actor,
         actor.connect('notify::allocation', () => life.after('align', 16, align)),
@@ -187,6 +203,17 @@ export class DateBar {
     return !!this.hud;
   }
 
+  get ready() {
+    return this.alive && this.host.mapped;
+  }
+
+  syncHover() {
+    if (!this.alive) return;
+    this.host.sync_hover();
+    this.left.sync_hover();
+    this.right.sync_hover();
+  }
+
   private press(tab: Destination) {
     if (this.hud?.activate) this.hud.activate();
     else if (this.hud?.action) this.hud.action();
@@ -194,18 +221,24 @@ export class DateBar {
   }
 
   lyric(line: string) {
+    const changed = this.line.text !== line;
     this.line.text = line;
     this.line.visible = !!line;
+    if (changed && line) slideIn(this.line, 4, 200);
   }
 
   lyricWidth(factor: number) {
     return this.line.visible ? clamp(this.line.get_preferred_width(-1)[1] / factor + 22, 56, 170) : 44;
   }
 
-  configure(showClock: boolean, style: string) {
-    this.date.label_actor!.visible = showClock;
+  configure(showClock: boolean, style: string, frosted = true) {
+    if (this.date.label_actor) this.date.label_actor.visible = showClock;
     this.calendar.visible = !showClock;
-    this.appearance = style;
+    this.appearance = normalizeAppearance(style);
+    this.frosted = frosted;
+    const light = isLightAppearance(this.appearance);
+    if (light) this.host.add_style_class_name('mirai-light');
+    else this.host.remove_style_class_name('mirai-light');
   }
 
   setActivity(
@@ -235,8 +268,14 @@ export class DateBar {
         this.time.visible =
           false;
       this.hudIcon.icon_name = hud.icon;
-      this.hudTitle.text = this.left.accessible_name = hud.title.replace(/\s+/g, ' ');
-      this.hudDetail.text = this.right.accessible_name = hud.detail.replace(/\s+/g, ' ');
+      const nextTitle = hud.title.replace(/\s+/g, ' ');
+      const nextDetail = hud.detail.replace(/\s+/g, ' ');
+      const titleChanged = this.hudTitle.text !== nextTitle;
+      const detailChanged = this.hudDetail.text !== nextDetail;
+      this.hudTitle.text = this.left.accessible_name = nextTitle;
+      this.hudDetail.text = this.right.accessible_name = nextDetail;
+      if (titleChanged) slideIn(this.hudTitle, 4, 190);
+      if (detailChanged) pop(this.hudDetail, 1.045, 190);
       this.meter.visible = hud.level !== undefined;
       if (this.meter.visible) this.meter.value = clamp(hud.level!, 0, 1);
       return;
@@ -290,21 +329,37 @@ export class DateBar {
 
   size(width: number, factor: number, duration: number, compact: boolean, radius: number) {
     this.shoulder = 8 * factor;
+    this.drawerSpan = width;
     this.compact = compact;
     this.radius = radius * factor;
     this.background.queue_repaint();
     const available = Math.max(12, Math.floor(Main.layoutManager.panelBox.height / factor) - 6);
     this.card.small.icon_size = Math.min(20, available);
     for (const glyph of [this.utility, this.music, this.hudIcon]) glyph.icon_size = Math.min(16, available);
-    this.row.margin_left = this.row.margin_right = this.shoulder;
+    this.row.add_style_class_name('mirai-bar-active');
+    const floating = compact && this.appearance === 'floating';
+    const outer = floating ? 999 : compact ? Math.max(4, Math.round(radius) - 2) : 7;
+    const inset = Math.min(4, Math.max(3, Math.ceil((Main.layoutManager.panelBox.height / factor) * 0.09) + 1));
+    const leftStyle = floating
+      ? `margin: ${inset}px 4px; border-radius: 999px;`
+      : `border-radius: 7px 7px 7px ${outer}px;`;
+    const rightStyle = floating
+      ? `margin: ${inset}px 4px; border-radius: 999px;`
+      : `border-radius: 7px 7px ${outer}px 7px;`;
+    if (this.left.style !== leftStyle) this.left.style = leftStyle;
+    if (this.right.style !== rightStyle) this.right.style = rightStyle;
     this.left.visible = this.right.visible = this.background.visible = true;
-    const target = Math.round(width) + 2 * this.shoulder;
-    const timing = {duration: this.active ? duration : 0, mode: Clutter.AnimationMode.EASE_OUT_CUBIC};
+    const target = Math.ceil(width) + 2 * this.shoulder;
+    const timing = {
+      duration: this.active ? duration : 0,
+      mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+      onComplete: () => this.onAlign?.(),
+    };
     const monitor = Main.layoutManager.primaryMonitor;
     if (this.fullscreen && monitor) {
       this.host.height = Main.layoutManager.panelBox.height;
       this.host.y = monitor.y;
-      this.host.ease({x: monitor.x + Math.round((monitor.width - target) / 2), width: target, ...timing});
+      this.host.ease({x: monitor.x + (monitor.width - target) / 2, width: target, ...timing});
     } else {
       this.host.ease({width: target, ...timing});
     }
@@ -316,8 +371,14 @@ export class DateBar {
     this.calendar.hide();
     this.date.label_actor!.show();
     this.host.remove_all_transitions();
+    for (const item of [this.line, this.hudTitle, this.hudDetail]) {
+      item.remove_all_transitions();
+      item.opacity = 255;
+      item.translation_y = 0;
+      item.set_scale(1, 1);
+    }
     this.host.width = -1;
-    this.row.margin_left = this.row.margin_right = 0;
+    this.row.remove_style_class_name('mirai-bar-active');
     this.left.visible = this.right.visible = this.background.visible = false;
   }
 

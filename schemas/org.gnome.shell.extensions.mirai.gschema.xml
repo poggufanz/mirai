@@ -30,6 +30,7 @@
     <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text in this session</summary></key>
     <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>
     <key name="compact-lyrics" type="b"><default>false</default><summary>Display the current lyric in the panel</summary></key>
+    <key name="split-lyrics" type="b"><default>false</default><summary>Show a side-by-side media and lyrics layout</summary></key>
     <key name="water-reminders" type="b"><default>false</default><summary>Remind me to drink</summary></key>
     <key name="prayer-reminders" type="b"><default>false</default><summary>Remind me before prayer</summary></key>
     <key name="prayer-pause" type="b"><default>false</default><summary>Pause music at prayer time</summary></key>
@@ -53,7 +54,7 @@
     <key name="history-size" type="i"><range min="5" max="100"/><default>20</default><summary>Clipboard items in memory</summary></key>
     <key name="hud-duration" type="i"><range min="600" max="8000"/><default>1800</default><summary>System display duration in milliseconds</summary></key>
     <key name="credential-revision" type="i"><range min="0" max="2147483647"/><default>0</default><summary>Refresh linked accounts</summary></key>
-    <key name="appearance" type="s"><default>'glass'</default><summary>Classic, floating or glass</summary></key>
+    <key name="appearance" type="s"><default>'sky-solid'</default><summary>Sky solid, sky glass, sky deep, pitch black, glass, classic or floating</summary></key>
     <key name="status-ring" type="s"><default>'off'</default><summary>Ring indicator</summary></key>
     <key name="widget-left" type="s"><default>'tasks'</default><summary>First widget</summary></key>
     <key name="widget-right" type="s"><default>'moon'</default><summary>Second widget</summary></key>

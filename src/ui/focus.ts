@@ -3,6 +3,7 @@ import {Lifetime} from '../core/lifetime';
 import {formatTime} from '../core/format';
 import {Pomodoro} from '../core/timer';
 import type {Planner} from '../core/planner';
+import {pop, slideIn} from './compat';
 import {action, icon, iconButton, label, row, space, stack} from './widgets';
 
 const now = () => GLib.get_monotonic_time() / 1000;
@@ -102,8 +103,15 @@ export class Focus {
     const {phase, timer, progress, options} = this.session;
     const {remaining, running} = timer.snapshot(now());
     const title = phase === 'focus' ? 'Focus' : phase === 'short' ? 'Short break' : 'Long break';
-    this.title.text = title;
-    this.rounds.text = progress + ' / ' + options.rounds;
+    const nextRounds = progress + ' / ' + options.rounds;
+    if (this.title.text !== title) {
+      this.title.text = title;
+      slideIn(this.title, 5, 200);
+    }
+    if (this.rounds.text !== nextRounds) {
+      this.rounds.text = nextRounds;
+      pop(this.rounds, 1.05, 190);
+    }
     this.clock.text = formatTime(remaining);
     const next = running
       ? 'Pause'

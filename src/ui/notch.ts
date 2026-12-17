@@ -6,7 +6,14 @@ import {Ocr} from '../core/ocr';
 import {Services} from '../core/services';
 import {Planner, type Reminder} from '../core/planner';
 import {activities, available, pages, isPage, pageFor, type Destination} from '../core/pages';
-import {drawerBudget, drawerWidth, paint} from '../core/surface';
+import {
+  drawerBudget,
+  drawerWidth,
+  isFrostedAppearance,
+  isLightAppearance,
+  normalizeAppearance,
+  paint,
+} from '../core/surface';
 import {Artwork} from './artwork';
 import {frostLayer, setFrost} from './frost';
 import {Navigation} from './navigation';
@@ -75,16 +82,24 @@ export class Notch {
     visible: false,
     clip_to_allocation: true,
     track_hover: true,
+    x_align: Clutter.ActorAlign.FILL,
+    y_align: Clutter.ActorAlign.FILL,
   });
   private life = new Lifetime();
   private content = new St.BoxLayout({
     style_class: 'mirai-surface',
     ...column,
     x_expand: true,
+    y_expand: true,
     x_align: Clutter.ActorAlign.FILL,
+    y_align: Clutter.ActorAlign.FILL,
     clip_to_allocation: true,
   });
-  private surface = new St.Widget({layout_manager: new Clutter.BinLayout()});
+  private surface = new St.Widget({
+    layout_manager: new Clutter.BinLayout(),
+    x_expand: true,
+    y_expand: true,
+  });
   private frost = frostLayer();
   private panel = new St.BoxLayout({...column, style_class: 'mirai-panel'});
   private grab?: Clutter.Grab;
@@ -163,6 +178,7 @@ export class Notch {
       () => this.startOcr(),
       () => this.close(),
       resize,
+      (joined) => this.syncShelfJoin(joined),
     );
     this.navigation = new Navigation(
       (id) => this.open(id),
@@ -250,6 +266,7 @@ export class Notch {
     if (this.hidden || this.locked || !this.settings.get_boolean('enable-ocr')) return;
     this.close();
     this.life.cancel('hover');
+    this.life.cancel('hover-watch');
     void this.ocr.start(this.settings.get_string('ocr-language'));
   }
 
@@ -273,6 +290,8 @@ export class Notch {
     }
     if (this.hidden || !this.actor.mapped) return;
     this.pinned = true;
+    this.life.cancel('hover');
+    this.life.cancel('hover-watch');
     this.grab ??= Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
     // Wait until Clutter has allocated the editor and its input method has a cursor rectangle.
     this.life.after('focus-entry', 35, () => {
@@ -351,6 +370,7 @@ export class Notch {
       Main.overview.connect('hidden', () => {
         sync();
         // The panel clock remains mapped in the overview and may already have the pointer.
+        this.bar.host.sync_hover();
         if (this.hovered) this.onHover();
       }),
     );
@@ -368,7 +388,7 @@ export class Notch {
     );
     const hover = () => this.onHover();
     this.actor.connect('notify::hover', hover);
-    this.bar.mount(sync, hover, () => this.align());
+    this.bar.mount(sync, hover, () => this.scheduleAlign());
     for (const area of [this.bar.host, this.actor])
       area.connect('scroll-event', (_a, event) =>
         this.hidden || this.hud ? Clutter.EVENT_PROPAGATE : this.navigation.scroll(this.tab, event),
@@ -377,14 +397,15 @@ export class Notch {
     // Listen on both, dispatching only from the current root.
     const handle = (e: Clutter.Event) => {
       if (!this.tab || this.hidden) return Clutter.EVENT_PROPAGATE;
-      if (e.type() === Clutter.EventType.KEY_PRESS && e.get_key_symbol() === Clutter.KEY_Escape) {
+      const type = e.type();
+      if (type === Clutter.EventType.KEY_PRESS && e.get_key_symbol() === Clutter.KEY_Escape) {
         this.close();
         return Clutter.EVENT_STOP;
       }
-      if (e.type() === Clutter.EventType.KEY_PRESS && this.tab === 'ask' && this.grab && this.ask.key(e))
+      if (type === Clutter.EventType.KEY_PRESS && this.tab === 'ask' && this.grab && this.ask.key(e))
         return Clutter.EVENT_STOP;
       if (
-        e.type() === Clutter.EventType.KEY_PRESS &&
+        type === Clutter.EventType.KEY_PRESS &&
         this.hovered &&
         !(global.stage.key_focus instanceof Clutter.Text)
       ) {
@@ -394,9 +415,20 @@ export class Notch {
           return Clutter.EVENT_STOP;
         }
       }
-      if (e.type() === Clutter.EventType.BUTTON_PRESS && this.tab !== 'shelf') {
-        if (!this.hovered) this.close();
-        else this.pinned = true;
+      if (type === Clutter.EventType.MOTION) {
+        const [x, y] = e.get_coords();
+        this.syncHover(x, y);
+      } else if (type === Clutter.EventType.LEAVE) {
+        this.syncHover();
+      }
+      if (type === Clutter.EventType.BUTTON_PRESS && this.tab !== 'shelf') {
+        const [x, y] = e.get_coords();
+        if (!this.contains(x, y)) this.close();
+        else {
+          this.pinned = true;
+          this.life.cancel('hover');
+          this.life.cancel('hover-watch');
+        }
       }
       return Clutter.EVENT_PROPAGATE;
     };
@@ -432,15 +464,64 @@ export class Notch {
   }
 
   private onHover() {
+    this.syncHover();
+  }
+
+  private contains(x: number, y: number) {
+    for (const box of [this.bar.host, this.actor]) {
+      if (!box.mapped || !box.visible) continue;
+      const [left, top] = box.get_transformed_position();
+      const [width, height] = box.get_transformed_size();
+      if (width > 0 && height > 0 && x >= left && x <= left + width && y >= top && y <= top + height)
+        return true;
+    }
+    return false;
+  }
+
+  private pointerInside() {
+    const [x, y] = global.get_pointer();
+    return this.contains(x, y);
+  }
+
+  private syncHover(x?: number, y?: number) {
+    this.navigation.syncHover();
+    if (this.hidden || this.debug !== 'live' || this.pinned || this.hud) {
+      this.life.cancel('hover');
+      this.life.cancel('hover-watch');
+      return;
+    }
+    const inside = x !== undefined && y !== undefined ? this.contains(x, y) : this.pointerInside();
+    if (this.tab) {
+      if (inside) {
+        this.life.cancel('hover');
+      } else if (!this.life.has('hover')) {
+        this.life.after('hover', 300, () => {
+          if (!this.pinned && !this.pointerInside()) this.close();
+        });
+      }
+      return;
+    }
     this.life.cancel('hover');
-    if (this.hidden || this.debug !== 'live' || this.pinned || this.hud) return;
-    if (!this.hovered) this.life.after('hover', 350, () => this.close());
-    else if (!this.tab && this.settings.get_boolean('hover-expand'))
-      this.life.after('hover', this.settings.get_int('hover-delay'), () => this.open(undefined, false));
+    if (inside && (this.actor.hover || this.bar.host.hover) && this.settings.get_boolean('hover-expand')) {
+      this.life.after('hover', this.settings.get_int('hover-delay'), () => {
+        if (!this.tab && (this.actor.hover || this.bar.host.hover) && this.pointerInside())
+          this.open(undefined, false);
+      });
+    }
+  }
+
+  private watchHover() {
+    this.life.cancel('hover-watch');
+    if (this.hidden || this.debug !== 'live' || this.pinned || this.hud || !this.tab) return;
+    this.life.after('hover-watch', 150, () => {
+      if (this.hidden || this.debug !== 'live' || this.pinned || this.hud || !this.tab) return;
+      this.syncHover();
+      this.watchHover();
+    });
   }
 
   private get hovered() {
-    return this.actor.hover || this.bar.host.hover;
+    return this.pointerInside();
   }
 
   private configure(key: string) {
@@ -511,6 +592,7 @@ export class Notch {
       this.system?.releaseBanner();
       this.debug = normalizeState(this.settings.get_string(key));
       this.life.cancel('hover');
+      this.life.cancel('hover-watch');
       this.life.cancel('hud');
       this.hud = undefined;
       this.currentReminder = undefined;
@@ -547,6 +629,7 @@ export class Notch {
         this.ask.cancel();
         this.ocr.cancel();
         this.life.cancel('hover');
+        this.life.cancel('hover-watch');
         this.bar.hide();
         this.system?.releaseBanner();
         this.hud = undefined;
@@ -563,6 +646,7 @@ export class Notch {
 
   private open(target?: Destination, pin = true) {
     this.life.cancel('hover');
+    this.life.cancel('hover-watch');
     this.pinned = pin;
     this.life.cancel('hud');
     this.hud = undefined;
@@ -581,13 +665,19 @@ export class Notch {
     if (this.tab === 'shelf') this.pinned = true;
     this.render();
     if (pin && this.tab === 'ask' && this.available('ask')) this.edit(this.ask.input);
+    if (!this.pinned) {
+      this.syncHover();
+      this.watchHover();
+    }
   }
 
   private close() {
     this.life.cancel('hover');
+    this.life.cancel('hover-watch');
     this.debug = 'live';
     this.pinned = false;
     this.tab = null;
+    this.bar.syncHover();
     this.render();
     this.presentReminder();
   }
@@ -596,6 +686,7 @@ export class Notch {
     if (this.hidden || this.debug !== 'live' || this.tab || this.life.closed || this.locked) return false;
     if (this.hud?.activate || this.hud?.action) return false;
     this.life.cancel('hover');
+    this.life.cancel('hover-watch');
     this.life.cancel('hud');
     this.hud = h;
     this.render();
@@ -662,7 +753,9 @@ export class Notch {
     this.empty.visible = active && state === 'expanded' && !media;
     this.card.actor.visible = active && state === 'expanded' && !!media;
     this.artwork.update(media?.art ?? '');
-    const appearance = this.settings.get_string('appearance');
+    const appearance = normalizeAppearance(this.settings.get_string('appearance'));
+    const light = isLightAppearance(appearance);
+    const frosted = isFrostedAppearance(appearance) && !this.saving;
     const lyrics = this.services.lyrics;
     const compactLine =
       state === 'media' && this.debug === 'live' && this.settings.get_boolean('compact-lyrics')
@@ -676,7 +769,7 @@ export class Notch {
         : ringMode === 'battery' && this.power.power && this.settings.get_boolean('enable-widgets')
           ? this.power.power.percent / 100
           : undefined;
-    this.bar.configure(this.settings.get_boolean('show-clock'), appearance);
+    this.bar.configure(this.settings.get_boolean('show-clock'), appearance, frosted);
     this.bar.setActivity(
       !!media,
       state === 'focus' ? this.focus : '',
@@ -687,22 +780,50 @@ export class Notch {
       ringMode === 'water' ? 'water' : 'widgets',
     );
     if (media) {
+      const split = this.settings.get_boolean('split-lyrics');
+      const lyricsEnabled = this.settings.get_boolean('enable-lyrics');
+      if (media === this.demo) this.card.lyrics({lines: [], index: -1, status: ''}, '', 0, split, lyricsEnabled);
+      else this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount, split, lyricsEnabled);
       this.card.update(media);
-      if (media === this.demo) this.card.lyrics({lines: [], index: -1, status: ''}, '', 0);
-      else this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount);
     }
     this.card.animate(!!media?.playing, this.card.waves.visible && !this.saving);
     const tray = state === 'shelf' && this.settings.get_boolean('enable-shelf');
-    const glass = expanded && appearance === 'glass' && !this.saving;
-    const colors = paint(this.artwork.tint, glass);
+    const glass = expanded && frosted;
+    const colors = paint(this.artwork.tint, glass, appearance);
     const background =
       'background-gradient-start: ' + colors.top + '; background-gradient-end: ' + colors.bottom + ';';
     if (this.content.style !== background) this.content.style = background;
-    const surfaceClass = tray ? 'mirai-surface mirai-shelf' : 'mirai-surface';
+    const actorClass = light
+      ? 'mirai-notch mirai-light'
+      : appearance === 'sky-deep'
+        ? 'mirai-notch mirai-sky-deep'
+        : 'mirai-notch';
+    if (this.actor.style_class !== actorClass) this.actor.style_class = actorClass;
+    const joined = tray && this.shelf.joined;
+    const surfaceClass = joined
+      ? 'mirai-surface mirai-shelf mirai-joined'
+      : tray
+        ? 'mirai-surface mirai-shelf'
+        : 'mirai-surface';
     if (this.content.style_class !== surfaceClass) this.content.style_class = surfaceClass;
-    this.shelf.setSurface(colors.bottom, glass && tray);
-    setFrost(this.frost, glass, tray);
+    this.shelf.setSurface(colors.bottom, glass && tray, light);
+    setFrost(this.frost, glass, joined, light);
     this.layout(state, changed, tray);
+  }
+
+  private syncShelfJoin(joined: boolean) {
+    if (this.life.closed) return;
+    const tray = this.last === 'shelf' && this.settings.get_boolean('enable-shelf');
+    const active = tray && joined;
+    const surfaceClass = active
+      ? 'mirai-surface mirai-shelf mirai-joined'
+      : tray
+        ? 'mirai-surface mirai-shelf'
+        : 'mirai-surface';
+    if (this.content.style_class !== surfaceClass) this.content.style_class = surfaceClass;
+    const appearance = normalizeAppearance(this.settings.get_string('appearance'));
+    const frosted = isFrostedAppearance(appearance) && !this.saving;
+    setFrost(this.frost, isPage(this.last ?? 'idle') && frosted, active, isLightAppearance(appearance));
   }
 
   private layout(state: View, changed: boolean, tray: boolean) {
@@ -727,18 +848,21 @@ export class Notch {
     const bounds = geometry(monitor.x, monitor.width, requested, scale);
     const width = bounds.width;
     // Keep the expansion centred on the clock when another extension shares panelCenter.
+    // Preserve exact sub-pixel coordinates so fractional scaling (e.g. 1.25x) never shifts by 1px.
     const x =
       this.anchor === undefined || monitor.inFullscreen
         ? bounds.x
-        : Math.round(this.anchor - (width * scale) / 2);
-    const y = monitor.y + Main.layoutManager.panelBox.height;
+        : this.anchor - (width * scale) / 2;
+    const y = this.bar.host.mapped
+      ? this.bar.host.get_transformed_position()[1] + this.bar.host.get_transformed_size()[1]
+      : monitor.y + Main.layoutManager.panelBox.height;
     this.content.width = width;
     this.actor.set_scale(scale, scale);
-    const duration = this.actor.width > 0 && motionAllowed() ? this.ms(changed ? 220 : 130) : 0;
+    const duration = this.actor.width > 0 && motionAllowed() ? this.ms(changed ? 240 : 210) : 0;
     if (this.panel.visible && !this.actor.visible && this.bar.host.mapped) {
       const [left] = this.bar.host.get_transformed_position();
       const [span] = this.bar.host.get_transformed_size();
-      this.actor.set_position(Math.round(left + (span - this.actor.width * scale) / 2), y);
+      this.actor.set_position(left + (span - this.actor.width * scale) / 2, y);
     }
     this.bar.size(
       width * scale,
@@ -751,6 +875,9 @@ export class Notch {
       // A collapsed notch has no surface, paint or input region below the panel.
       this.edit();
       this.actor.remove_all_transitions();
+      this.body.remove_all_transitions();
+      this.body.opacity = 255;
+      this.body.translation_y = 0;
       this.actor.hide();
       this.actor.reactive = false;
       this.actor.set_position(x, y);
@@ -770,56 +897,82 @@ export class Notch {
     const maxHeight = Math.max(1, Math.floor((budget - overhead) / factor));
     const limit = 'max-height: ' + maxHeight + 'px;';
     if (this.viewport.style !== limit) this.viewport.style = limit;
-    const height = Math.min(budget, Math.ceil(this.content.get_preferred_height(width)[1]));
+    const naturalHeight = Math.ceil(this.content.get_preferred_height(width)[1]);
+    this.viewport.vscrollbar_policy =
+      naturalHeight > budget ? St.PolicyType.AUTOMATIC : St.PolicyType.NEVER;
+    const height = Math.min(budget, naturalHeight);
     this.actor.ease({
       x,
       y,
       width,
       height,
       duration,
-      mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-      onComplete: () => this.align(),
+      mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+      onComplete: () => {
+        this.scheduleAlign();
+        if (this.tab && !this.pinned) this.syncHover();
+      },
     });
     if (changed) {
       this.body.remove_all_transitions();
       this.body.opacity = duration ? 0 : 255;
+      this.body.translation_y = duration ? 6 : 0;
       this.body.ease({
         opacity: 255,
-        duration: Math.round(duration * 0.8),
+        duration: Math.round(duration * 0.85),
         mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+      });
+      this.body.ease({
+        translationY: 0,
+        duration,
+        mode: Clutter.AnimationMode.EASE_OUT_QUINT,
       });
     }
     this.shelf.place(
       state === 'shelf',
-      x,
-      Math.round(y + height * scale),
+      Math.round(x),
+      Math.floor(y + height * scale) - 1,
       Math.round((width * scale) / factor),
     );
   }
 
-  // The actual panel slot can shift with work area changes or other panel items.
+  private scheduleAlign() {
+    this.life.after('align', 16, () => this.align());
+  }
+
+  // The actual panel slot can shift with work area changes, fractional scaling, or other panel items.
   private align() {
+    if (this.life.closed || this.hidden || !this.bar.ready) return;
     if (
-      this.life.closed ||
-      this.hidden ||
-      !this.bar.host.mapped ||
       this.actor.get_transition('width') ||
-      this.actor.get_transition('x')
-    )
+      this.actor.get_transition('height') ||
+      this.actor.get_transition('x') ||
+      this.actor.get_transition('y') ||
+      this.bar.host.get_transition('width') ||
+      this.bar.host.get_transition('x')
+    ) {
+      this.scheduleAlign();
       return;
-    const [left] = this.bar.host.get_transformed_position();
-    const [span] = this.bar.host.get_transformed_size();
+    }
+    const [left, top] = this.bar.host.get_transformed_position();
+    const [span, barHeight] = this.bar.host.get_transformed_size();
     this.anchor = left + span / 2;
+    const exactY = top + barHeight;
     if (!this.actor.visible) {
-      this.actor.x = Math.round(this.anchor - (this.actor.width * this.actor.scale_x) / 2);
+      this.actor.set_position(this.anchor - (this.actor.width * this.actor.scale_x) / 2, exactY);
       return;
     }
     const [width, height] = this.actor.get_transformed_size();
-    const x = Math.round(this.anchor - width / 2);
-    if (this.actor.x === x) return;
-    this.actor.x = x;
+    const x = this.anchor - width / 2;
+    if (Math.abs(this.actor.x - x) < 0.01 && Math.abs(this.actor.y - exactY) < 0.01) return;
+    this.actor.set_position(x, exactY);
     const factor = this.theme.scale_factor;
-    this.shelf.place(this.last === 'shelf', x, Math.round(this.actor.y + height), Math.round(width / factor));
+    this.shelf.place(
+      this.last === 'shelf',
+      Math.round(x),
+      Math.floor(exactY + height) - 1,
+      Math.round(width / factor),
+    );
   }
 
   destroy() {

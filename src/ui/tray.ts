@@ -42,13 +42,38 @@ const win = new Gtk.Window({
   default_height: trayHeight,
 });
 const css = new Gtk.CssProvider();
-let surface: string | undefined;
-function theme(color = paint(fallbackTint, true).bottom) {
-  if (color === surface) return;
-  surface = color;
+let surfaceKey: string | undefined;
+function theme(color = paint(fallbackTint, true).bottom, light = false) {
+  const key = color + '|' + Number(light);
+  if (key === surfaceKey) return;
+  surfaceKey = key;
+  if (light) {
+    css.load_from_string(`
+      window { background: transparent; color: #0c1d36; }
+      .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 5px 16px 14px; }
+      .tray:drop(active) { box-shadow: inset 0 0 0 1px #1760bd; }
+      .file, .drop-zone, entry {
+        background: rgba(255,255,255,0.68);
+        border: 1px solid rgba(18,60,120,0.15);
+        border-radius: 10px;
+        padding: 2px 6px;
+      }
+      .file:hover, button:hover { background: rgba(18,84,168,0.11); }
+      .file.selected, button:checked { background: rgba(23,96,189,0.18); color: #0b3c7d; }
+      button { color: #163760; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
+      .file { padding: 1px 6px; }
+      .file button { padding: 3px 6px; }
+      button:disabled { color: #67809f; }
+      entry { color: #0c1d36; padding: 4px 10px; font-size: 13px; }
+      entry:focus-within { border-color: #1760bd; }
+      .caption, entry placeholder, entry text placeholder { color: #1f395c; font-size: 12px; opacity: 1; }
+      .drop-zone { border: 1px dashed rgba(18,60,120,0.28); padding: 8px 12px; }
+    `);
+    return;
+  }
   css.load_from_string(`
     window { background: transparent; color: #f4f6fb; }
-    .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 4px 16px 14px; }
+    .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 5px 16px 14px; }
     .tray:drop(active) { box-shadow: inset 0 0 0 1px #b6cdff; }
     .file, .drop-zone, entry {
       background: rgba(255,255,255,0.06);
@@ -68,7 +93,7 @@ function theme(color = paint(fallbackTint, true).bottom) {
     .drop-zone { border: 1px dashed rgba(255,255,255,0.2); padding: 8px 12px; }
   `);
 }
-theme(initial.surface);
+theme(initial.surface, initial.light);
 Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8, css_classes: ['tray']});
 win.set_child(box);
@@ -329,7 +354,7 @@ function read(control: Gio.DataInputStream) {
         return;
       }
       const next = JSON.parse(line) as ClipboardData;
-      theme(next.surface);
+      theme(next.surface, next.light);
       const redraw = enabled !== next.enabled || showingHistory;
       history = next.history;
       enabled = next.enabled;

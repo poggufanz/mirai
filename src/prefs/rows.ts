@@ -81,8 +81,8 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     appearance,
     'appearance',
     'Style',
-    ['classic', 'floating', 'glass'],
-    ['Classic', 'Floating', 'Glass'],
+    ['sky-solid', 'sky-glass', 'sky-deep', 'black', 'glass', 'classic', 'floating'],
+    ['Sky Solid', 'Sky Glass', 'Sky Deep', 'Pitch Black', 'Glass', 'Classic', 'Floating'],
   );
   select(
     appearance,
@@ -181,6 +181,12 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Send the song title, artist and duration to LRCLIB for matching.',
   );
   toggle(media, 'compact-lyrics', 'Show the current line in the top bar');
+  toggle(
+    media,
+    'split-lyrics',
+    'Side-by-side lyrics player',
+    'Place playback controls on the left and larger synced lyrics on the right.',
+  );
   toggle(
     media,
     'enable-clipboard',

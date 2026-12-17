@@ -149,13 +149,20 @@ export default class Probe extends Extension {
     const {actor, navigation, shelf} = notch;
     const [x, y] = actor.get_transformed_position();
     const [width, height] = actor.get_transformed_size();
+    const [, surfaceY] = notch.surface.get_transformed_position();
+    const [, surfaceH] = notch.surface.get_transformed_size();
+    check(
+      Math.abs(surfaceY - y) < 1 && Math.abs(surfaceH - height) < 1,
+      name + ' surface detached inside notch ' + [surfaceY, y, surfaceH, height],
+    );
     const scale = notch.settings.get_double('notch-scale');
     const factor = notch.theme.scale_factor;
     const unit = scale * factor;
     const rect = shelf.window?.get_frame_rect();
     if (rect) {
       check(
-        Math.abs(rect.y - y - height) < 1.1 &&
+        rect.y >= y + height - 2 &&
+          rect.y <= y + height &&
           Math.abs(rect.x - x) < 1.1 &&
           Math.abs(rect.width - width) <= factor,
         name + ' detached GTK surface',
@@ -200,9 +207,18 @@ export default class Probe extends Extension {
       check(this.positions === JSON.stringify(positions), name + ' tabs moved ' + JSON.stringify(positions));
     }
     const panel = notch.content.style;
+    const style = notch.settings.get_string('appearance');
+    const expectedTop =
+      style === 'sky-glass' || style === 'sky-solid'
+        ? 'rgba(142, 197, 252,'
+        : style === 'sky-deep'
+          ? 'rgba(22, 74, 146,'
+          : style === 'black'
+            ? 'rgba(0, 0, 0,'
+            : 'rgba(25, 28, 36,';
     check(
-      panel.includes('rgba(25, 28, 36,') && panel.includes(shelf.surface),
-      name + ' inconsistent surface',
+      panel.includes(expectedTop) && panel.includes(shelf.surface),
+      name + ' inconsistent surface ' + style + ' ' + panel,
     );
     this.dimensions ??= {};
     this.dimensions[name] = {width: Math.round(width / unit), height: total, tray: rect?.height ?? 0};
@@ -243,7 +259,7 @@ export default class Probe extends Extension {
           'Signal handlers or timeouts left registered',
         );
       }
-      check(!card.wave, 'Animation leaked');
+      check(!card.wave && !card.title.timeline && !card.artist.timeline && !card.source.timeline, 'Animation leaked');
       check(
         this.date.container.get_child() === this.date &&
           this.date.x_expand === this.expand &&
@@ -275,6 +291,9 @@ export default class Probe extends Extension {
         notch.life,
         notch.bar.life,
         notch.card.scope,
+        notch.card.title.life,
+        notch.card.artist.life,
+        notch.card.source.life,
         notch.shelf.life,
         notch.planner.life,
         notch.ask.life,
@@ -294,13 +313,22 @@ export default class Probe extends Extension {
     check(Main.layoutManager.panelBox.height === this.panelHeight, 'Panel height changed');
     const compact = () => {
       const host = notch.bar.host;
-      const [, top] = host.get_transformed_position();
-      const [, height] = host.get_transformed_size();
+      const [hostLeft, top] = host.get_transformed_position();
+      const [hostWidth, height] = host.get_transformed_size();
       check(
         !actor.mapped && !actor.reactive && !actor.visible && actor.height === 0,
         'Compact drawer has an input or paint surface',
       );
       check(host.clip_to_allocation && top + height <= this.panelHeight, 'Notch overhang');
+      const [leftX] = notch.bar.left.get_transformed_position();
+      const [rightX] = notch.bar.right.get_transformed_position();
+      const [rightW] = notch.bar.right.get_transformed_size();
+      check(
+        leftX >= hostLeft + notch.bar.shoulder - 0.5 &&
+          rightX + rightW <= hostLeft + hostWidth - notch.bar.shoulder + 0.5,
+        'Side buttons overflow notch shoulders ' +
+          JSON.stringify({hostLeft, hostWidth, shoulder: notch.bar.shoulder, leftX, rightEnd: rightX + rightW}),
+      );
       for (const item of [
         this.clock,
         notch.bar.left,
@@ -404,6 +432,15 @@ export default class Probe extends Extension {
       move(notch.viewport);
       await wait(200);
       verify(-1);
+      // Simulate stale Clutter hover when the pointer jumps straight onto a Wayland client window.
+      move(tabs[3]);
+      await wait(260);
+      verify(3);
+      pointer.notify_absolute_motion(GLib.get_monotonic_time(), 380, 520);
+      tabs[3].set_hover(true);
+      await wait(420);
+      verify(-1);
+      tabs[3].sync_hover();
       tabs[2].grab_key_focus();
       await wait(240);
       verify(2);
@@ -611,9 +648,14 @@ export default class Probe extends Extension {
         notch.last === 'expanded' && notch.body.opacity === 255 && Math.abs(actor.width - 488) < 1,
         'Hover did not settle',
       );
+      move(720, 90);
+      await wait(500);
+      check(notch.last === 'expanded', 'Hover lost when entering the drawer');
       move(250, 500);
-      await wait(650);
+      notch.bar.host.set_hover(true);
+      await wait(700);
       check(notch.last === 'idle', 'Hover dismissal failed');
+      notch.bar.host.sync_hover();
       move(720, 16);
       await wait(60);
       press(true);
@@ -716,6 +758,24 @@ export default class Probe extends Extension {
         );
         await wait(350);
         check(Math.abs(mid(actor) - mid(this.clock)) < 1.5, 'Detached after expanding');
+        const checkSeam = (tag) => {
+          const [hx, hy] = notch.bar.host.get_transformed_position();
+          const [hw, hh] = notch.bar.host.get_transformed_size();
+          const [ax, ay] = actor.get_transformed_position();
+          const [aw] = actor.get_transformed_size();
+          const r = Math.min(Math.max(notch.bar.shoulder, (hw - notch.bar.drawerSpan) / 2), hh / 2, hw / 4);
+          check(
+            Math.abs(ax - (hx + r)) <= 0.25 &&
+              Math.abs(ax + aw - (hx + hw - r)) <= 0.25 &&
+              Math.abs(ay - (hy + hh)) <= 0.25,
+            `Seam misaligned (${tag}) ` +
+              JSON.stringify({hx, hy, hw, hh, ax, ay, aw, r, span: notch.bar.drawerSpan}),
+          );
+        };
+        checkSeam('even-neighbour');
+        neighbour.width = 111;
+        await wait(350);
+        checkSeam('odd-neighbour');
         notch.close();
         await wait(350);
       } finally {
@@ -805,6 +865,20 @@ export default class Probe extends Extension {
         );
         this.measure(notch, 'lyrics');
         await screenshot('lyrics');
+        notch.settings.set_boolean('split-lyrics', true);
+        await wait(350);
+        check(
+          notch.card.divider.mapped &&
+            notch.card.rightCol.mapped &&
+            notch.card.duration.text.startsWith('-') &&
+            notch.card.title.timeline &&
+            notch.card.lyricLines.get_child_at_index(1).has_style_class_name('mirai-split-current'),
+          'Side-by-side lyrics layout or marquee failed',
+        );
+        this.measure(notch, 'split-lyrics');
+        await screenshot('split-lyrics');
+        notch.settings.reset('split-lyrics');
+        await wait(300);
         const colors = notch.content.style;
         for (const id of ['hub', 'tasks', 'shelf', 'ask']) {
           notch.open(id);
@@ -828,6 +902,7 @@ export default class Probe extends Extension {
       } finally {
         notch.settings.reset('enable-lyrics');
         notch.settings.reset('compact-lyrics');
+        notch.settings.reset('split-lyrics');
         notch.services.web.get = get;
       }
       for (const b of [notch.card.play, notch.card.next, notch.card.previous]) b.emit('clicked', 1);
@@ -943,10 +1018,10 @@ export default class Probe extends Extension {
       const originalPower = notch.power.power;
       try {
         for (const [requested, scale, style, debug] of [
-          [24, 0.85, 'classic', 'media'],
-          [28, 1.35, 'glass', 'notification'],
+          [24, 0.85, 'black', 'media'],
+          [28, 1.35, 'sky-glass', 'notification'],
           [36, 1.35, 'floating', 'volume'],
-          [44, 1, 'classic', 'idle'],
+          [44, 1, 'sky-deep', 'idle'],
         ]) {
           this.panelHeight = requested;
           Main.panel.height = requested;
@@ -1194,8 +1269,12 @@ export default class Probe extends Extension {
           'Chat streaming failed ' + ask.status.text,
         );
         const hint = ask.input.hint_actor.get_theme_node().get_foreground_color();
+        const lightTheme = notch.actor.has_style_class_name('mirai-light');
         check(
-          hint.red >= 180 && hint.green >= 185 && hint.blue >= 192 && hint.alpha >= 240,
+          hint.alpha >= 240 &&
+            (lightTheme
+              ? hint.red <= 90 && hint.green <= 110 && hint.blue <= 140
+              : hint.red >= 180 && hint.green >= 185 && hint.blue >= 192),
           'Theme hid input hint ' + [hint.red, hint.green, hint.blue, hint.alpha],
         );
         this.measure(notch, 'ask');

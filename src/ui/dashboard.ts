@@ -12,6 +12,8 @@ import {
   shift,
   sortedTasks,
 } from '../core/agenda';
+import {isLightAppearance, normalizeAppearance} from '../core/surface';
+import {pop, slideIn} from './compat';
 import {clamp} from '../core/format';
 import {activities, widgetPair, widgets, type Activity, type HubSection, type Widget} from '../core/pages';
 import type {Planner} from '../core/planner';
@@ -49,6 +51,7 @@ export class Dashboard {
   private detail?: Widget;
   private editing = false;
   private section?: HubSection;
+  private lastWater?: number;
 
   constructor(
     private planner: Planner,
@@ -73,10 +76,15 @@ export class Dashboard {
   }
 
   show(section?: HubSection) {
+    const previous = this.section;
+    const hadDetail = !!this.detail;
     this.editing = false;
     this.section = section;
     this.detail = undefined;
     this.draw();
+    if (section === 'prayer' || previous === 'prayer') slideIn(this.prayerCard, 6, 220);
+    else if (section === 'today') slideIn(this.detailView, 6, 220);
+    else if (hadDetail || previous === 'today') slideIn(this.actor, 5, 210);
     this.resize();
   }
 
@@ -88,6 +96,11 @@ export class Dashboard {
     }
     if (this.editing) return;
     if (this.detail && !this.enabled('widgets')) this.detail = undefined;
+    for (const item of [this.actor, this.prayerCard, this.detailView]) {
+      item.remove_all_transitions();
+      item.opacity = 255;
+      item.translation_y = 0;
+    }
     const now = new Date();
     const prayerOpen = this.section === 'prayer';
     const details = !!this.detail || this.section === 'today';
@@ -260,6 +273,7 @@ export class Dashboard {
           else {
             this.detail = id;
             this.draw();
+            slideIn(this.detailView, 6, 220);
             this.resize();
           }
         },
@@ -421,6 +435,8 @@ export class Dashboard {
     drink.accessible_name = 'Drink ' + glass + ' ml';
     const value = label(current + ' ml', 'mirai-big');
     this.waterCard.add_child(row(value, space(), drink));
+    if (this.lastWater !== undefined && this.lastWater !== current) pop(value, 1.06, 210);
+    this.lastWater = current;
     const meter = new BarLevel({x_expand: true, y_align: center});
     meter.add_style_class_name('mirai-water-meter');
     meter.value = clamp(current / goal, 0, 1);
@@ -469,20 +485,24 @@ export class Dashboard {
           height - 8 * unit - (height - 18 * unit) * 4 * t * (1 - t),
         ] as const;
       const elapsed = clamp(progress, 0, 1);
+      const light = isLightAppearance(normalizeAppearance(this.planner.settings.get_string('appearance')));
       cr.setLineWidth(unit);
       cr.moveTo(...point(0));
       cr.lineTo(...point(1));
-      cr.setSourceRGBA(1, 1, 1, 0.12);
+      if (light) cr.setSourceRGBA(0.08, 0.24, 0.48, 0.16);
+      else cr.setSourceRGBA(1, 1, 1, 0.12);
       cr.stroke();
       cr.setLineWidth(2 * unit);
       for (const limit of [1, elapsed]) {
         cr.moveTo(...point(0));
         for (let i = 1; i <= 80; i++) cr.lineTo(...point((limit * i) / 80));
-        cr.setSourceRGBA(1, 0.82, 0.5, limit === 1 && elapsed < 1 ? 0.32 : 0.94);
+        if (light) cr.setSourceRGBA(0.82, 0.48, 0.05, limit === 1 && elapsed < 1 ? 0.34 : 0.96);
+        else cr.setSourceRGBA(1, 0.82, 0.5, limit === 1 && elapsed < 1 ? 0.32 : 0.94);
         cr.stroke();
       }
       cr.arc(...point(elapsed), 5 * unit, 0, 2 * Math.PI);
-      cr.setSourceRGBA(1, 0.82, 0.5, 1);
+      if (light) cr.setSourceRGBA(0.82, 0.48, 0.05, 1);
+      else cr.setSourceRGBA(1, 0.82, 0.5, 1);
       cr.fill();
       cr.$dispose();
     });

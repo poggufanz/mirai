@@ -1,4 +1,4 @@
-import {clientType, column, launchTray} from './compat';
+import {clientType, column, launchTray, motionAllowed} from './compat';
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import {frostLayer, setFrost} from './frost';
@@ -21,9 +21,12 @@ export class QuickShelf {
   private window?: Meta.Window;
   private files: string[] = [];
   private texts: string[] = [];
-  private surface = paint(fallbackTint, true).bottom;
+  private surface = paint(fallbackTint, false, 'sky-solid').bottom;
   private glass = false;
+  private light = true;
   private frost?: St.Widget;
+  private backdrop?: St.Widget;
+  private revealed = false;
   private fileLabel = label('File tray', 'mirai-title');
   private fileRow = listButton(
     'Open file shelf',
@@ -47,6 +50,7 @@ export class QuickShelf {
     ocr: () => void,
     private close: () => void,
     private resize: () => void,
+    private onJoin: (joined: boolean) => void = () => {},
   ) {
     this.ocrButton = listButton(
       'Smart OCR',
@@ -106,23 +110,30 @@ export class QuickShelf {
     } else this.updateTray();
   }
 
-  setSurface(color: string, glass: boolean) {
+  setSurface(color: string, glass: boolean, light = false) {
     this.glass = glass;
-    if (this.frost) setFrost(this.frost, glass);
-    if (this.surface === color) return;
+    const changed = this.surface !== color || this.light !== light;
+    this.light = light;
+    if (this.frost) setFrost(this.frost, glass, false, light);
+    if (!changed) return;
     this.surface = color;
     this.updateTray();
+  }
+
+  get joined() {
+    return this.revealed && !!this.window;
   }
 
   // GTK needs its own input surface for real file drops. Only the background
   // sits in the compositor, under the specific window owned by this tray.
   private attachFrost(actor: Meta.WindowActor, tray: Lifetime) {
     if (actor.get_parent() !== global.window_group || this.frost) return;
-    const backdrop = new St.Widget({
+    const backdrop = (this.backdrop = new St.Widget({
       name: 'mirai-tray-backdrop',
       layout_manager: new Clutter.BinLayout(),
       reactive: false,
-    });
+      opacity: motionAllowed() ? 0 : 255,
+    }));
     const layer = (this.frost = frostLayer());
     backdrop.add_child(layer);
     backdrop.add_constraint(
@@ -130,9 +141,10 @@ export class QuickShelf {
     );
     actor.bind_property('visible', backdrop, 'visible', GObject.BindingFlags.SYNC_CREATE);
     global.window_group.insert_child_below(backdrop, actor);
-    setFrost(layer, this.glass);
+    setFrost(layer, this.glass, false, this.light);
     tray.own(() => {
       this.frost = undefined;
+      this.backdrop = undefined;
       backdrop.destroy();
     });
     // Mutter reorders managed actors after drops and focus changes. Our
@@ -150,6 +162,7 @@ export class QuickShelf {
   private updateTray() {
     this.channel?.send({
       surface: this.surface,
+      light: this.light,
       files: this.files,
       texts: this.texts,
       enabled: this.history.enabled,
@@ -170,14 +183,14 @@ export class QuickShelf {
   }
 
   place(visible: boolean, x: number, y: number, width: number) {
-    const resized = width !== this.rect.width;
+    const resized = !!this.tray && width !== this.rect.width;
     this.rect = {x, y, width};
     this.visible = visible;
     this.life.cancel('open');
     if (!visible || resized) this.closeTray();
     if (visible && this.fileRow.visible) {
       if (this.window) this.window.move_frame(false, x, y);
-      else this.life.after('open', 180, () => this.open());
+      else if (!this.tray) this.open();
     }
   }
 
@@ -202,7 +215,11 @@ export class QuickShelf {
       // during a GC sweep in Mutter 46. Keep both together until disconnect.
       const owner = {client, process};
       process.wait_async(null, (_proc, result) => {
-        owner.process.wait_finish(result);
+        try {
+          owner.process.wait_finish(result);
+        } catch {
+          /* Ignore wait errors after teardown. */
+        }
         if (!tray.closed && this.tray === tray) this.closeTray();
       });
       const wm = global.window_manager;
@@ -225,6 +242,40 @@ export class QuickShelf {
           win.make_above();
           win.move_frame(false, this.rect.x, this.rect.y);
           this.attachFrost(actor, tray);
+          // Replace Shell's bottom-up window pop-in with a smooth glide down from the header.
+          tray.after('reveal', 0, () => {
+            if (tray.closed || this.window !== win) return;
+            this.revealed = true;
+            this.onJoin(true);
+            actor.remove_all_transitions();
+            actor.set_pivot_point(0.5, 0);
+            actor.set_scale(1, 1);
+            const backdrop = this.backdrop;
+            backdrop?.remove_all_transitions();
+            if (motionAllowed()) {
+              for (const item of backdrop ? [actor, backdrop] : [actor]) {
+                item.opacity = 0;
+                item.translation_y = -10;
+                item.ease({
+                  opacity: 255,
+                  duration: 165,
+                  mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                });
+                item.ease({
+                  translationY: 0,
+                  duration: 195,
+                  mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+                });
+              }
+            } else {
+              actor.opacity = 255;
+              actor.translation_y = 0;
+              if (backdrop) {
+                backdrop.opacity = 255;
+                backdrop.translation_y = 0;
+              }
+            }
+          });
         }),
       );
     } catch (e) {
@@ -235,10 +286,18 @@ export class QuickShelf {
   }
 
   private closeTray() {
+    const hadJoin = this.revealed;
+    this.revealed = false;
+    const compositor = this.window?.get_compositor_private() as Clutter.Actor | null | undefined;
+    if (compositor) {
+      compositor.remove_all_transitions();
+      compositor.opacity = 0;
+    }
     this.tray?.close();
     this.channel = undefined;
     this.tray = undefined;
     this.window = undefined;
+    if (hadJoin) this.onJoin(false);
   }
 
   destroy() {

@@ -60,5 +60,5 @@ export function selectFiles(
 }
 
 export type ShelfData = {files: string[]; texts: string[]};
-export type ClipboardData = {history: string[]; enabled: boolean; surface?: string};
+export type ClipboardData = {history: string[]; enabled: boolean; surface?: string; light?: boolean};
 export type TrayMessage = ShelfData | {copy: string} | {remove: string} | {clear: true} | {close: true};

@@ -15,6 +15,9 @@
   margin-bottom: 0;
 }
 .mirai-shelf {
+  border-radius: 0 0 16px 16px;
+}
+.mirai-shelf.mirai-joined {
   border-radius: 0;
 }
 .mirai-panel {
@@ -27,10 +30,14 @@
 }
 
 /* The date follows the native panel font, baseline and allocation. */
+#mirai-date-bar .mirai-bar-active {
+  padding: 0 8px;
+}
 #mirai-date-bar .mirai-side {
   color: #b6cdff;
   padding: 0;
-  border-radius: 8px;
+  margin: 2px 3px;
+  border-radius: 7px;
 }
 #mirai-date-bar .mirai-side:hover,
 #mirai-date-bar .mirai-side:focus {
@@ -466,4 +473,260 @@
   min-height: 0;
   border-radius: 9px;
   padding: 8px 10px;
+}
+
+/* Optional side-by-side media and lyrics view */
+.mirai-media-split {
+  spacing: 12px;
+}
+.mirai-split-left {
+  spacing: 10px;
+}
+.mirai-split-left .mirai-title {
+  font-size: 14px;
+}
+.mirai-split-left .mirai-scroll {
+  max-height: 62px;
+}
+.mirai-split-divider {
+  width: 1px;
+  margin: 4px 0;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+.mirai-split-right {
+  spacing: 6px;
+}
+.mirai-split-lyrics {
+  spacing: 8px;
+  padding: 2px 4px;
+  border-left: none;
+}
+.mirai-split-current {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.mirai-split-dim {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(210, 224, 248, 0.56);
+}
+.mirai-split-transport {
+  spacing: 10px;
+}
+.mirai-split-transport .mirai-play {
+  border-radius: 18px;
+  padding: 8px;
+}
+
+/* Sky Deep dark-blue variant */
+.mirai-sky-deep .mirai-muted,
+.mirai-sky-deep .mirai-caption,
+.mirai-sky-deep .mirai-weekday,
+.mirai-sky-deep .mirai-tab,
+.mirai-sky-deep .mirai-lyric {
+  color: #dceaff;
+}
+.mirai-sky-deep .mirai-card,
+.mirai-sky-deep .mirai-answer-body,
+.mirai-sky-deep .mirai-note,
+.mirai-sky-deep .mirai-message {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* Sky Glass and Sky Solid light themes (light blue sky fading to cloud white) */
+#mirai-date-bar.mirai-light,
+#mirai-date-bar.mirai-light StLabel,
+#mirai-date-bar.mirai-light .mirai-fullscreen-clock {
+  color: #0c1d36;
+}
+#mirai-date-bar.mirai-light .mirai-side {
+  color: #133c75;
+}
+#mirai-date-bar.mirai-light .mirai-side:hover,
+#mirai-date-bar.mirai-light .mirai-side:focus {
+  color: #08182e;
+  background-color: rgba(15, 62, 128, 0.12);
+}
+#mirai-date-bar.mirai-light .mirai-clock,
+#mirai-date-bar.mirai-light .mirai-panel-lyric {
+  color: #0c4490;
+}
+#mirai-date-bar.mirai-light .mirai-bar {
+  background-color: #0d56b3;
+}
+#mirai-date-bar.mirai-light .mirai-hud StIcon {
+  color: #13448a;
+}
+#mirai-date-bar.mirai-light .mirai-caption {
+  color: #1f395c;
+}
+#mirai-date-bar.mirai-light .mirai-level {
+  -barlevel-background-color: rgba(18, 60, 120, 0.22);
+  -barlevel-active-background-color: #1760bd;
+}
+
+.mirai-notch.mirai-light {
+  color: #0c1d36;
+}
+.mirai-notch.mirai-light .mirai-muted,
+.mirai-notch.mirai-light .mirai-caption,
+.mirai-notch.mirai-light .mirai-weekday,
+.mirai-notch.mirai-light .mirai-lyric {
+  color: #1f395c;
+}
+.mirai-notch.mirai-light .mirai-header {
+  border-bottom-color: rgba(18, 60, 120, 0.15);
+}
+.mirai-notch.mirai-light .mirai-button,
+.mirai-notch.mirai-light .mirai-tab,
+.mirai-notch.mirai-light .mirai-small,
+.mirai-notch.mirai-light .mirai-segment {
+  color: #163760;
+}
+.mirai-notch.mirai-light .mirai-primary,
+.mirai-notch.mirai-light .mirai-chip {
+  background-color: rgba(23, 96, 189, 0.12);
+  color: #0f4791;
+}
+.mirai-notch.mirai-light .mirai-play,
+.mirai-notch.mirai-light .mirai-primary {
+  color: #ffffff;
+  background-color: #1760bd;
+}
+.mirai-notch.mirai-light .mirai-play:hover,
+.mirai-notch.mirai-light .mirai-primary:hover {
+  background-color: #0f4f9e;
+  color: #ffffff;
+}
+.mirai-notch.mirai-light .mirai-button:hover,
+.mirai-notch.mirai-light .mirai-tab:hover .mirai-tab-content,
+.mirai-notch.mirai-light .mirai-file:hover,
+.mirai-notch.mirai-light .mirai-small:hover,
+.mirai-notch.mirai-light .mirai-tile:hover,
+.mirai-notch.mirai-light .mirai-prayer-toggle:hover,
+.mirai-notch.mirai-light .mirai-segment:hover,
+.mirai-notch.mirai-light .mirai-chip:hover,
+.mirai-notch.mirai-light .mirai-day:hover,
+.mirai-notch.mirai-light .mirai-edit:hover,
+.mirai-notch.mirai-light .mirai-day-link:hover,
+.mirai-notch.mirai-light .mirai-agenda-row:hover {
+  background-color: rgba(23, 96, 189, 0.13);
+  color: #08182e;
+}
+.mirai-notch.mirai-light StButton:focus,
+.mirai-notch.mirai-light .mirai-tab:focus .mirai-tab-content {
+  box-shadow: inset 0 0 0 1px #1760bd;
+}
+.mirai-notch.mirai-light .mirai-tab:checked .mirai-tab-content,
+.mirai-notch.mirai-light .mirai-small:checked {
+  color: #0b3c7d;
+  background-color: rgba(23, 96, 189, 0.18);
+}
+.mirai-notch.mirai-light .mirai-segments {
+  background-color: rgba(18, 60, 120, 0.08);
+}
+.mirai-notch.mirai-light .mirai-segment:checked {
+  color: #0b3c7d;
+  background-color: rgba(255, 255, 255, 0.8);
+}
+#mirai-notch.mirai-light .mirai-entry {
+  color: #0c1d36;
+  caret-color: #1760bd;
+  selection-background-color: #b5d6ff;
+  background-color: rgba(255, 255, 255, 0.72);
+  border-color: rgba(18, 60, 120, 0.18);
+}
+#mirai-notch.mirai-light .mirai-entry StLabel.hint-text,
+#mirai-notch.mirai-light .mirai-answer.mirai-muted {
+  color: #2f4b70;
+}
+#mirai-notch.mirai-light .mirai-entry:focus {
+  border-color: #1760bd;
+}
+.mirai-notch.mirai-light .mirai-card,
+.mirai-notch.mirai-light .mirai-answer-body,
+.mirai-notch.mirai-light .mirai-note,
+.mirai-notch.mirai-light .mirai-message {
+  background-color: rgba(255, 255, 255, 0.58);
+  border-color: rgba(18, 60, 120, 0.14);
+}
+.mirai-notch.mirai-light .mirai-art {
+  background-color: rgba(18, 60, 120, 0.1);
+  color: #1760bd;
+}
+.mirai-notch.mirai-light .mirai-cover:hover {
+  box-shadow: inset 0 0 0 1px #1760bd;
+}
+.mirai-notch.mirai-light .mirai-lyrics {
+  border-left-color: rgba(23, 96, 189, 0.42);
+}
+.mirai-notch.mirai-light .mirai-accent,
+.mirai-notch.mirai-light .mirai-now {
+  color: #0d56b3;
+}
+.mirai-notch.mirai-light .mirai-split-divider {
+  background-color: rgba(18, 60, 120, 0.16);
+}
+.mirai-notch.mirai-light .mirai-split-current {
+  color: #08182e;
+}
+.mirai-notch.mirai-light .mirai-split-dim {
+  color: #36567d;
+}
+.mirai-notch.mirai-light .mirai-seek,
+.mirai-notch.mirai-light .mirai-level,
+.mirai-notch.mirai-light .mirai-water-meter {
+  -barlevel-background-color: rgba(18, 60, 120, 0.22);
+  -barlevel-active-background-color: #1760bd;
+  -barlevel-overdrive-color: #c47a0c;
+  color: #0c1d36;
+}
+.mirai-notch.mirai-light .mirai-control StIcon,
+.mirai-notch.mirai-light .mirai-tile StIcon,
+.mirai-notch.mirai-light .mirai-location StIcon,
+.mirai-notch.mirai-light .mirai-date {
+  color: #1760bd;
+}
+.mirai-notch.mirai-light .mirai-tile-title {
+  color: #0c1d36;
+}
+.mirai-notch.mirai-light .mirai-control.mirai-target,
+.mirai-notch.mirai-light .mirai-pair.mirai-target .mirai-tile {
+  background-color: rgba(23, 96, 189, 0.12);
+  border-color: rgba(23, 96, 189, 0.3);
+}
+.mirai-notch.mirai-light .mirai-solar {
+  color: #a86400;
+}
+.mirai-notch.mirai-light .mirai-location,
+.mirai-notch.mirai-light .mirai-task,
+.mirai-notch.mirai-light .mirai-event {
+  border-top-color: rgba(18, 60, 120, 0.14);
+}
+.mirai-notch.mirai-light .mirai-day {
+  color: #163760;
+}
+.mirai-notch.mirai-light .mirai-adjacent {
+  color: #537094;
+}
+.mirai-notch.mirai-light .mirai-busy {
+  box-shadow: inset 0 -2px 0 0 #1760bd;
+}
+.mirai-notch.mirai-light .mirai-day:checked {
+  background-color: #1760bd;
+  color: #ffffff;
+}
+.mirai-notch.mirai-light .mirai-event {
+  color: #0f4791;
+}
+.mirai-notch.mirai-light .mirai-highlight {
+  background-color: rgba(23, 96, 189, 0.14);
+}
+.mirai-notch.mirai-light .mirai-error {
+  color: #b42318;
+}
+.mirai-notch.mirai-light .mirai-answer {
+  color: #0c1d36;
 }

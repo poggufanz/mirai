@@ -15,6 +15,10 @@ export class Lifetime {
     this.own(() => object.disconnect(id));
   }
 
+  has(key: string) {
+    return this.timers.has(key);
+  }
+
   cancel(key: string) {
     const id = this.timers.get(key);
     if (id !== undefined) GLib.Source.remove(id);

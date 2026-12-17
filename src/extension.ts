@@ -5,7 +5,13 @@ export default class MiraiExtension extends Extension {
   private notch?: Notch;
 
   override enable() {
-    this.notch = new Notch(this.getSettings(), this.path, () => this.openPreferences());
+    this.notch = new Notch(this.getSettings(), this.path, () => {
+      try {
+        void Promise.resolve(this.openPreferences()).catch(() => {});
+      } catch {
+        /* Preferences window is already open. */
+      }
+    });
     try {
       this.notch.start();
     } catch (error) {

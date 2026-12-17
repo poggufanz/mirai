@@ -5,8 +5,28 @@ export const drawerHeight = 400;
 export const trayHeight = 184;
 export const charcoal = [25, 28, 36] as const;
 export const glassTopAlpha = 0.94;
+export const skyTop = [142, 197, 252] as const;
+export const skyBottom = [245, 249, 255] as const;
+export const skyDeepTop = [22, 74, 146] as const;
+export const skyDeepBottom = [48, 102, 172] as const;
+export const pitchBlack = [0, 0, 0] as const;
+export const midnightBottom = [24, 35, 60] as const;
+export const appearances = ['sky-solid', 'sky-glass', 'sky-deep', 'black', 'glass', 'classic', 'floating'] as const;
+export type Appearance = (typeof appearances)[number];
 export type RGB = readonly [number, number, number];
 export const fallbackTint: RGB = [33, 40, 54];
+
+export function normalizeAppearance(value: string): Appearance {
+  return appearances.find((style) => style === value) ?? 'sky-solid';
+}
+
+export function isLightAppearance(style: Appearance) {
+  return style === 'sky-glass' || style === 'sky-solid';
+}
+
+export function isFrostedAppearance(style: Appearance) {
+  return style === 'sky-glass' || style === 'glass';
+}
 
 // A small, saturated patch carries more of an album's identity than a white
 // border. Weight chroma, ignore transparent pixels and cap each contribution
@@ -41,9 +61,34 @@ export function albumTint(
   return [channel(0), channel(1), channel(2)];
 }
 
-export function paint(tint: RGB, frost: boolean) {
-  const color = (rgb: RGB, alpha: number) => 'rgba(' + rgb.join(', ') + ', ' + (frost ? alpha : 0.985) + ')';
-  return {top: color(charcoal, glassTopAlpha), bottom: color(tint, 0.96)};
+export function paint(tint: RGB, frost: boolean, style: Appearance = 'glass') {
+  const color = (rgb: RGB, alpha: number) => 'rgba(' + rgb.join(', ') + ', ' + alpha + ')';
+  if (style === 'sky-glass')
+    return {top: color(skyTop, frost ? 0.98 : 0.99), bottom: color(skyBottom, frost ? 0.88 : 0.99)};
+  if (style === 'sky-solid') return {top: color(skyTop, 1), bottom: color([246, 250, 255], 1)};
+  if (style === 'sky-deep') return {top: color(skyDeepTop, 0.97), bottom: color(skyDeepBottom, 0.98)};
+  if (style === 'black') return {top: color(pitchBlack, 1), bottom: color(midnightBottom, 0.985)};
+  return {top: color(charcoal, frost ? glassTopAlpha : 0.985), bottom: color(tint, frost ? 0.96 : 0.985)};
+}
+
+export function barPaint(style: Appearance, frost: boolean): {
+  fill: readonly [number, number, number, number];
+  stroke: readonly [number, number, number, number];
+} {
+  const rgba = (rgb: RGB, alpha: number): readonly [number, number, number, number] => [
+    rgb[0] / 255,
+    rgb[1] / 255,
+    rgb[2] / 255,
+    alpha,
+  ];
+  if (style === 'sky-glass') return {fill: rgba(skyTop, 0.98), stroke: [1, 1, 1, 0.55]};
+  if (style === 'sky-solid') return {fill: rgba(skyTop, 1), stroke: [1, 1, 1, 0.55]};
+  if (style === 'sky-deep') return {fill: rgba(skyDeepTop, 0.97), stroke: [0.78, 0.89, 1, 0.28]};
+  if (style === 'black') return {fill: rgba(pitchBlack, 1), stroke: [0.73, 0.81, 1, 0.17]};
+  return {
+    fill: rgba(charcoal, style === 'glass' ? (frost ? glassTopAlpha : 0.985) : 1),
+    stroke: [0.73, 0.81, 1, 0.17],
+  };
 }
 
 // Count the GTK portion once in display pixels. The tray uses the toolkit's

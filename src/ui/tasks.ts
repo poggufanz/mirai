@@ -15,6 +15,7 @@ import {
   type CalendarEvent,
 } from '../core/agenda';
 import type {Planner} from '../core/planner';
+import {pop, slideIn, slideX} from './compat';
 import {
   action,
   button,
@@ -150,7 +151,7 @@ export class Tasks {
         space(),
         action('Cancel', () => {
           this.editing = false;
-          this.draw();
+          this.draw('mode');
         }),
       ),
     );
@@ -161,6 +162,7 @@ export class Tasks {
     );
     this.actor.add_child(error);
     this.actor.add_child(row(swatches, space(), action('Save', commit, 'mirai-primary')));
+    slideIn(this.actor, 6, 210);
     this.resize();
     this.focus(title);
   }
@@ -213,30 +215,32 @@ export class Tasks {
     return controls;
   }
 
-  private calendar() {
+  private calendar(transition?: 'mode' | 'date' | 'prev' | 'next') {
     const move = (n: number) => {
       this.selected = this.month
         ? new Date(this.selected.getFullYear(), this.selected.getMonth() + n, 1, 12)
         : shift(this.selected, 7 * n);
-      this.draw();
+      this.draw(n < 0 ? 'prev' : 'next');
     };
     const title = this.selected.toLocaleDateString(undefined, {month: 'long', year: 'numeric'});
     const modes = segments(
       ['Week', 'Month'],
       (month) => {
+        if (this.month === month) return;
         this.month = month;
-        this.draw();
+        this.draw('mode');
       },
       this.month,
     );
+    const titleLabel = label(title, 'mirai-title');
     const header = row(
       listButton(
         'Jump to today',
         () => {
           this.selected = new Date();
-          this.draw();
+          this.draw('date');
         },
-        label(title, 'mirai-title'),
+        titleLabel,
       ),
       iconButton('Previous', 'go-previous-symbolic', () => move(-1)),
       iconButton('Next', 'go-next-symbolic', () => move(1)),
@@ -255,6 +259,7 @@ export class Tasks {
     }
     grid.add_child(headings);
     let line = row();
+    let selectedButton: St.Button | undefined;
     for (const [i, date] of days.entries()) {
       if (i % 7 === 0) {
         if (i > 0) line = row();
@@ -266,9 +271,10 @@ export class Tasks {
       const b = action(
         String(date.getDate()),
         () => {
+          const changed = key !== day(this.selected);
           this.selected = date;
           this.highlighted = undefined;
-          this.draw();
+          this.draw(changed ? 'date' : undefined);
         },
         'mirai-day',
       );
@@ -276,6 +282,7 @@ export class Tasks {
       b.width = 0;
       b.x_expand = true;
       b.checked = key === day(this.selected);
+      if (b.checked) selectedButton = b;
       if (hasData) b.add_style_class_name('mirai-busy');
       if (key === day(new Date())) b.add_style_class_name('mirai-now');
       if (this.month && date.getMonth() !== this.selected.getMonth())
@@ -283,14 +290,25 @@ export class Tasks {
       line.add_child(b);
     }
     this.actor.add_child(grid);
+    if (transition === 'mode') slideIn(grid, 6, 220);
+    else if (transition === 'prev' || transition === 'next') {
+      const dir = transition === 'next' ? 1 : -1;
+      slideX(grid, dir * 14, 220);
+      slideX(titleLabel, dir * 8, 200);
+    } else if (transition === 'date' && selectedButton) {
+      pop(selectedButton, 1.06, 200);
+    }
   }
 
-  draw() {
+  draw(transition?: 'mode' | 'date' | 'prev' | 'next') {
     if (this.editing) return;
     this.focus();
+    this.actor.remove_all_transitions();
+    this.actor.opacity = 255;
+    this.actor.translation_y = 0;
     this.actor.destroy_all_children();
     const items = this.items();
-    this.calendar();
+    this.calendar(transition);
     const settings = this.planner.settings;
     const done = items.filter((t) => t.done).length;
     const manual = settings.get_boolean('manual-order');
@@ -301,7 +319,7 @@ export class Tasks {
         space(),
         action(manual ? 'Manual' : 'By time', () => {
           settings.set_boolean('manual-order', !manual);
-          this.draw();
+          this.draw('date');
         }),
         action('Add task', () => this.edit(), 'mirai-primary'),
       ),
@@ -316,6 +334,7 @@ export class Tasks {
     // Keep the scrollbar out of the hit area of remove and snooze buttons.
     agenda.overlay_scrollbars = false;
     this.actor.add_child(agenda);
+    if (transition === 'date' || transition === 'mode') slideIn(agenda, 5, 210);
     this.resize();
   }
 }

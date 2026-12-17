@@ -16,6 +16,7 @@ import {
 } from '../core/assistant';
 import {Lifetime} from '../core/lifetime';
 import {modelUrl, Web, WebError} from '../core/web';
+import {slideIn, slideX} from './compat';
 import {action, copy, entry, iconButton, label, row, scrollable, segments, space, stack} from './widgets';
 
 const format = (n: number) => n.toLocaleString(undefined, {maximumSignificantDigits: 13});
@@ -108,6 +109,7 @@ export class Ask {
         automatic,
       };
     }
+    const switched = translate !== this.translate;
     this.translate = translate;
     this.loading(false);
     this.switchMode.select(translate);
@@ -129,7 +131,14 @@ export class Ask {
     if (translate) this.sideBySide.add_child(this.output);
     else this.actor.insert_child_below(this.output, this.sideBySide);
     this.previous.visible = !translate && !!this.prompt;
+    this.sideBySide.remove_all_transitions();
+    this.sideBySide.opacity = 255;
+    this.sideBySide.translation_x = 0;
+    this.answerBody.remove_all_transitions();
+    this.answerBody.opacity = 255;
+    this.answerBody.translation_y = 0;
     this.result(restore?.answer ?? '', restore?.status || this.hint);
+    if (switched && this.actor.mapped) slideX(this.sideBySide, translate ? 12 : -12, 220);
     if (this.actor.mapped) this.focus();
   }
 
@@ -144,12 +153,14 @@ export class Ask {
   }
 
   private result(value: string, status: string) {
+    const appeared = !this.copy.visible && !!value;
     this.answer.text = value || (this.translate ? 'Translation' : '');
     if (this.translate && !value) this.answer.add_style_class_name('mirai-muted');
     else this.answer.remove_style_class_name('mirai-muted');
     this.status.text = status;
     this.copy.visible = !!value;
     this.output.visible = this.translate || !!value;
+    if (appeared && this.answerBody.mapped) slideIn(this.answerBody, 5, 200);
     if (this.actor.mapped) this.resize();
   }
 

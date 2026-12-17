@@ -3,7 +3,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {allPages, pages, type Page} from '../core/pages';
 import {Lifetime} from '../core/lifetime';
-import {motionAllowed} from './compat';
+import {motionAllowed, pop, slideIn} from './compat';
 import {button, center, icon, iconButton, label, row, space} from './widgets';
 
 // Reserve a hit target for each full name. At rest the five symbols sit
@@ -80,6 +80,7 @@ export class Navigation {
         }
         this.hideName();
         this.hovered = button;
+        this.watchHover();
         this.life.after('name', 360, () => {
           if (!button.mapped || !button.hover) return;
           this.tooltip.text = button.accessible_name ?? '';
@@ -93,6 +94,7 @@ export class Navigation {
             Math.round(Math.min(left + width - labelWidth, Math.max(left, x + (w - labelWidth) / 2))),
             Math.ceil(y + h + 3),
           );
+          slideIn(this.tooltip, -4, 190);
         });
       };
       button.connect('notify::hover', update);
@@ -101,11 +103,41 @@ export class Navigation {
     }
   }
 
+  private pointerOver(actor: Clutter.Actor) {
+    if (!actor.mapped || !actor.visible) return false;
+    const [px, py] = global.get_pointer();
+    const [left, top] = actor.get_transformed_position();
+    const [width, height] = actor.get_transformed_size();
+    return width > 0 && height > 0 && px >= left && px <= left + width && py >= top && py <= top + height;
+  }
+
+  syncHover() {
+    if (this.life.closed) return;
+    if (this.hovered && (!this.hovered.mapped || !this.pointerOver(this.hovered))) {
+      this.hovered.sync_hover();
+      this.hideName();
+    }
+    if (this.shown && !this.shown.has_key_focus() && !this.pointerOver(this.shown)) {
+      this.shown.sync_hover();
+      this.preview();
+    }
+  }
+
+  private watchHover() {
+    this.life.cancel('hover-watch');
+    if (this.life.closed || !this.actor.mapped || (!this.shown && !this.hovered)) return;
+    this.life.after('hover-watch', 180, () => {
+      if (this.life.closed || !this.actor.mapped) return;
+      this.syncHover();
+      if (this.shown || this.hovered) this.watchHover();
+    });
+  }
+
   private preview(reset = false) {
     if (this.life.closed) return;
     const buttons = [...this.names.keys()];
     const next = this.actor.mapped
-      ? (buttons.find((b) => b.hover) ?? buttons.find((b) => b.has_key_focus()))
+      ? (buttons.find((b) => b.hover && this.pointerOver(b)) ?? buttons.find((b) => b.has_key_focus()))
       : undefined;
     if (!reset && next === this.shown) return;
     const previous = this.shown;
@@ -113,27 +145,53 @@ export class Navigation {
     const animate = !reset && motionAllowed();
     for (const [button, {reveal, pill, offset}] of this.names) {
       const show = button === next;
-      if (!reset && !show && button !== previous && !reveal.get_transition('width')) continue;
+      if (
+        !reset &&
+        !show &&
+        button !== previous &&
+        reveal.width === 0 &&
+        reveal.opacity === 0 &&
+        !reveal.get_transition('width')
+      )
+        continue;
       reveal.remove_all_transitions();
       pill.remove_transition('translation-x');
-      // A direct move to another tab retires the old label immediately.
-      const motion = {
-        duration: animate && (show || !next) ? (show ? 145 : 95) : 0,
-        mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-      };
-      pill.ease_property('translation-x', show ? 0 : offset * this.theme.scale_factor, motion);
+      if (reset) {
+        const glyph = pill.get_first_child();
+        if (glyph) {
+          glyph.remove_transition('scale-x');
+          glyph.remove_transition('scale-y');
+          glyph.set_scale(1, 1);
+        }
+      }
+      // Smooth left-to-right progressive reveal (H -> Hu -> Hub) with gentle deceleration.
+      const duration = animate && (show || !next) ? (show ? 230 : 165) : 0;
+      const mode = Clutter.AnimationMode.EASE_OUT_QUINT;
+      pill.ease_property('translation-x', show ? 0 : offset * this.theme.scale_factor, {duration, mode});
       reveal.ease({
         width: show ? reveal.get_child()!.get_preferred_width(-1)[1] : 0,
-        opacity: show ? 255 : 0,
-        ...motion,
+        duration,
+        mode,
       });
+      reveal.ease({
+        opacity: show ? 255 : 0,
+        duration: duration ? Math.round(duration * (show ? 0.72 : 0.75)) : 0,
+        mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+      });
+      if (animate && show) {
+        const glyph = pill.get_first_child();
+        if (glyph) pop(glyph, 1.05, 210);
+      }
     }
+    if (next && !next.has_key_focus()) this.watchHover();
+    else if (!this.hovered) this.life.cancel('hover-watch');
   }
 
   private hideName() {
     if (this.life.closed) return;
     this.life.cancel('name');
     this.hovered = undefined;
+    if (!this.shown) this.life.cancel('hover-watch');
     this.tooltip.hide();
   }
 
