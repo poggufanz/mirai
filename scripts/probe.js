@@ -252,14 +252,17 @@ export default class Probe extends Extension {
       return;
     }
     if (state === 'off') {
-      const {lifetimes, player, card} = this.snapshot;
+      const {lifetimes, player, card, bar} = this.snapshot;
       for (const life of lifetimes) {
         check(
           life.closed && life.timers.size === 0 && life.cleanup.length === 0,
           'Signal handlers or timeouts left registered',
         );
       }
-      check(!card.wave && !card.title.timeline && !card.artist.timeline && !card.source.timeline, 'Animation leaked');
+      check(
+        !card.wave && !card.title.timeline && !card.artist.timeline && !card.source.timeline && !bar.lyricTimeline,
+        'Animation leaked',
+      );
       check(
         this.date.container.get_child() === this.date &&
           this.date.x_expand === this.expand &&
@@ -308,6 +311,7 @@ export default class Probe extends Extension {
       ].filter(Boolean),
       player: notch.player,
       card: notch.card,
+      bar: notch.bar,
     };
     check(nodes().length === 1 && notch.bar.host.mapped, 'Notch not visible');
     check(Main.layoutManager.panelBox.height === this.panelHeight, 'Panel height changed');
@@ -651,10 +655,41 @@ export default class Probe extends Extension {
       move(720, 90);
       await wait(500);
       check(notch.last === 'expanded', 'Hover lost when entering the drawer');
+      // Clicking a control inside a hover-opened drawer must not pin it or reset user state.
+      press(true);
+      await wait(40);
+      press(false);
+      await wait(120);
+      const prevSplit = notch.card.showSplitLyrics;
+      notch.card.lyricsToggle.emit('clicked', 1);
+      await wait(120);
+      check(
+        !notch.pinned && notch.card.showSplitLyrics !== prevSplit,
+        'Click inside hover drawer pinned it or failed to toggle state',
+      );
       move(250, 500);
       notch.bar.host.set_hover(true);
       await wait(700);
-      check(notch.last === 'idle', 'Hover dismissal failed');
+      check(
+        notch.last === 'idle' && notch.card.showSplitLyrics !== prevSplit,
+        'Hover dismissal failed after in-drawer click or reset user state',
+      );
+      for (const pos of [
+        [718, 17],
+        [722, 16],
+      ]) {
+        move(...pos);
+        await wait(90);
+      }
+      await wait(600);
+      check(
+        notch.last === 'expanded' && !notch.pinned && notch.card.showSplitLyrics !== prevSplit,
+        'Hover reopen reset user state after in-drawer click',
+      );
+      notch.card.lyricsToggle.emit('clicked', 1);
+      move(250, 500);
+      await wait(700);
+      check(notch.last === 'idle', 'Second hover dismissal failed');
       notch.bar.host.sync_hover();
       move(720, 16);
       await wait(60);
@@ -896,6 +931,31 @@ export default class Probe extends Extension {
         );
         compact();
         await screenshot('lyric-bar');
+        // Long panel lyrics scroll smoothly instead of ellipsizing inside the compact bar.
+        notch.bar.lyric('A quiet world that needs no sound drifting across the evening sky', true);
+        await wait(950);
+        check(
+          !!notch.bar.lyricTimeline &&
+            notch.bar.lyricTrack.translation_x < -1 &&
+            notch.bar.lyricClip.width <= 152 * notch.theme.scale_factor,
+          'Panel lyric marquee did not scroll cleanly ' +
+            JSON.stringify({
+              tx: notch.bar.lyricTrack.translation_x,
+              clipW: notch.bar.lyricClip.width,
+              hasTimeline: !!notch.bar.lyricTimeline,
+            }),
+        );
+        notch.bar.lyric('Lights across the sea', true);
+        await wait(120);
+        check(!notch.bar.lyricTimeline && notch.bar.lyricTrack.translation_x === 0, 'Short lyric did not stop marquee');
+        notch.settings.set_string('media-art', 'planet');
+        await wait(180);
+        check(
+          notch.bar.bannerPath.endsWith('/art-planet.png') && !!notch.bar.banner && !notch.card.small.visible,
+          'Preset media artwork banner was not applied: ' + notch.bar.bannerPath,
+        );
+        notch.settings.reset('media-art');
+        await wait(120);
         notch.bar.left.emit('clicked', 1);
         await wait(380);
         check(notch.last === 'expanded', 'Lyric click did not open player');
@@ -1661,6 +1721,7 @@ export default class Probe extends Extension {
       settings.set_string('hover-page', 'hub');
       notch.open(undefined, false);
       check(notch.tab === 'hub', 'Preferred hover tab ignored');
+      notch.close();
       settings.reset('hover-page');
       await show('expanded');
       await show('shelf');

@@ -24,7 +24,9 @@ for source in (Path('src') / 'ui').glob('*.ts'):
     if any(not key.startswith(('MIRAI_', 'GDK_')) for key in keys):
         raise SystemExit(f'Unexpected environment variable in {source}')
 entries = {'extension.js', 'prefs.js', 'tray.js', 'metadata.json', 'stylesheet.css',
-           'paper-sky.svg', 'calendar.js', 'ocr.py', 'THIRD_PARTY_NOTICES', f'schemas/{schema}.gschema.xml'}
+           'paper-sky.svg', 'art-planet.png', 'art-sky.png', 'art-space.png',
+           'art-aurora.png', 'art-sunset.png', 'art-sakura.png',
+           'calendar.js', 'ocr.py', 'THIRD_PARTY_NOTICES', f'schemas/{schema}.gschema.xml'}
 with ZipFile(f'{uuid}.shell-extension.zip') as archive:
     names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
     if sorted(names) != sorted(entries):

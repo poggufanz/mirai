@@ -13,11 +13,17 @@ export const pitchBlack = [0, 0, 0] as const;
 export const midnightBottom = [24, 35, 60] as const;
 export const appearances = ['sky-solid', 'sky-glass', 'sky-deep', 'black', 'glass', 'classic', 'floating'] as const;
 export type Appearance = (typeof appearances)[number];
+export const mediaArts = ['album', 'planet', 'sky', 'space', 'aurora', 'sunset', 'sakura'] as const;
+export type MediaArt = (typeof mediaArts)[number];
 export type RGB = readonly [number, number, number];
 export const fallbackTint: RGB = [33, 40, 54];
 
 export function normalizeAppearance(value: string): Appearance {
   return appearances.find((style) => style === value) ?? 'sky-solid';
+}
+
+export function normalizeMediaArt(value: string): MediaArt {
+  return mediaArts.find((art) => art === value) ?? 'album';
 }
 
 export function isLightAppearance(style: Appearance) {
@@ -81,13 +87,13 @@ export function barPaint(style: Appearance, frost: boolean): {
     rgb[2] / 255,
     alpha,
   ];
-  if (style === 'sky-glass') return {fill: rgba(skyTop, 0.98), stroke: [1, 1, 1, 0.55]};
-  if (style === 'sky-solid') return {fill: rgba(skyTop, 1), stroke: [1, 1, 1, 0.55]};
-  if (style === 'sky-deep') return {fill: rgba(skyDeepTop, 0.97), stroke: [0.78, 0.89, 1, 0.28]};
-  if (style === 'black') return {fill: rgba(pitchBlack, 1), stroke: [0.73, 0.81, 1, 0.17]};
+  if (style === 'sky-glass') return {fill: rgba(skyTop, 0.98), stroke: [1, 1, 1, 0.45]};
+  if (style === 'sky-solid') return {fill: rgba(skyTop, 1), stroke: [1, 1, 1, 0.45]};
+  if (style === 'sky-deep') return {fill: rgba(skyDeepTop, 0.97), stroke: [0.78, 0.89, 1, 0.24]};
+  if (style === 'black') return {fill: rgba(pitchBlack, 1), stroke: [0.75, 0.83, 1, 0.22]};
   return {
     fill: rgba(charcoal, style === 'glass' ? (frost ? glassTopAlpha : 0.985) : 1),
-    stroke: [0.73, 0.81, 1, 0.17],
+    stroke: [0.75, 0.83, 1, 0.18],
   };
 }
 

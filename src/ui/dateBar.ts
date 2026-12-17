@@ -1,4 +1,13 @@
+import Cairo from 'gi://cairo';
 import Clutter from 'gi://Clutter';
+
+type CairoSurface = {getWidth(): number; getHeight(): number};
+type CairoGradient = {addColorStopRGBA(offset: number, r: number, g: number, b: number, a: number): void};
+type GjsCairo = {
+  ImageSurface: {createFromPNG(filename: string): CairoSurface};
+  LinearGradient: new (x0: number, y0: number, x1: number, y1: number) => CairoGradient;
+};
+const cairoApi = Cairo as unknown as GjsCairo;
 import St from 'gi://St';
 import Pango from 'gi://Pango';
 import {BarLevel} from 'resource:///org/gnome/shell/ui/barLevel.js';
@@ -8,7 +17,7 @@ import type {Hud} from '../core/system';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import type {PopupMenu} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Lifetime} from '../core/lifetime';
-import {pop, slideIn} from './compat';
+import {motionAllowed, pop, slideIn} from './compat';
 import {button, center, icon, label} from './widgets';
 import type {MediaCard} from './media';
 import type {Destination} from '../core/pages';
@@ -34,11 +43,25 @@ export class DateBar {
   private music = icon('audio-x-generic-symbolic', 16);
   private time = label('', 'mirai-clock');
   private line = label('', 'mirai-panel-lyric');
+  private lyricSpacer = new St.Widget({visible: false});
+  private lyricClone = label('', 'mirai-panel-lyric');
+  private lyricTrack = new St.BoxLayout({x_align: center, y_align: center});
+  private lyricClip = new St.Widget({
+    style_class: 'mirai-panel-lyric-clip',
+    clip_to_allocation: true,
+    layout_manager: new Clutter.BinLayout(),
+    visible: false,
+  });
+  private lyricTimeline?: Clutter.Timeline;
+  private lyricAnimate = true;
   private calendar = icon('x-office-calendar-symbolic', 15);
   private ring = new St.DrawingArea({x_align: center, y_align: center});
   private progress = 0;
   private appearance: Appearance = 'sky-solid';
   private frosted = false;
+  private bannerPath = '';
+  private banner?: CairoSurface;
+  private mediaActive = false;
   private leftTab: Destination = 'shelf';
   private rightTab: Destination = 'expanded';
   private hud?: Hud;
@@ -66,16 +89,35 @@ export class DateBar {
     this.hudReadout.add_child(this.meter);
     this.hudReadout.add_child(this.hudDetail);
     this.meter.add_style_class_name('mirai-level');
-    for (const text of [this.hudTitle, this.hudDetail, this.line])
+    for (const text of [this.hudTitle, this.hudDetail])
       text.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+    this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    this.lyricClone.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    this.lyricClone.visible = false;
+    this.lyricTrack.add_child(this.line);
+    this.lyricTrack.add_child(this.lyricSpacer);
+    this.lyricTrack.add_child(this.lyricClone);
+    this.lyricClip.add_child(this.lyricTrack);
+    this.lyricClip.connect('notify::mapped', () => {
+      if (!this.lyricClip.mapped) this.stopLyricMarquee();
+      else this.life.after('lyric-marquee', 16, () => this.syncLyricMarquee());
+    });
+    this.left.connect('notify::allocation', () => {
+      if (this.lyricClip.mapped && this.line.visible)
+        this.life.after('lyric-marquee', 16, () => this.syncLyricMarquee());
+    });
+    this.right.connect('notify::allocation', () => {
+      if (this.banner && this.mediaActive && !this.hud) this.background.queue_repaint();
+    });
     this.host.add_child(this.background);
     this.host.add_child(this.row);
     this.host.connect('destroy', () => {
       this.alive = false;
+      this.stopLyricMarquee();
       this.life.close();
     });
     for (const [b, children] of [
-      [this.left, [this.utility, card.waves, this.hudBox, this.ring, this.line]],
+      [this.left, [this.utility, card.waves, this.hudBox, this.ring, this.lyricClip]],
       [this.right, [this.music, card.small, this.time, this.hudReadout]],
     ] as const) {
       b.x_expand = true;
@@ -129,31 +171,77 @@ export class DateBar {
         w / 4,
       );
       const c = floating ? h / 2 : this.compact ? Math.min(this.radius, h - r, w / 4) : 0;
-      if (floating) {
-        cr.moveTo(r + c, 0);
-        cr.arcNegative(r + c, c, c, -Math.PI / 2, -Math.PI);
-      } else {
-        cr.moveTo(0, 0);
-        cr.curveTo(r * 0.62, 0, r, r * 0.38, r, r);
-      }
-      cr.lineTo(r, h - c);
-      cr.curveTo(r, h - c * 0.45, r + c * 0.45, h, r + c, h);
-      cr.lineTo(w - r - c, h);
-      cr.curveTo(w - r - c * 0.45, h, w - r, h - c * 0.45, w - r, h - c);
-      if (floating) {
-        cr.arcNegative(w - r - c, c, c, 0, -Math.PI / 2);
-      } else {
-        cr.lineTo(w - r, r);
-        cr.curveTo(w - r, r * 0.38, w - r * 0.62, 0, w, 0);
-      }
-      cr.closePath();
+      const trace = (close = true) => {
+        if (floating) {
+          cr.moveTo(r + c, 0);
+          cr.arcNegative(r + c, c, c, -Math.PI / 2, -Math.PI);
+        } else {
+          cr.moveTo(0, 0);
+          cr.curveTo(r * 0.62, 0, r, r * 0.38, r, r);
+        }
+        cr.lineTo(r, h - c);
+        cr.curveTo(r, h - c * 0.45, r + c * 0.45, h, r + c, h);
+        cr.lineTo(w - r - c, h);
+        cr.curveTo(w - r - c * 0.45, h, w - r, h - c * 0.45, w - r, h - c);
+        if (floating) {
+          cr.arcNegative(w - r - c, c, c, 0, -Math.PI / 2);
+        } else {
+          cr.lineTo(w - r, r);
+          cr.curveTo(w - r, r * 0.38, w - r * 0.62, 0, w, 0);
+        }
+        if (close || floating) cr.closePath();
+      };
+      trace();
       const colors = barPaint(this.appearance, this.frosted);
       cr.setSourceRGBA(...colors.fill);
-      cr.fillPreserve();
+      cr.fill();
+      if (this.banner && this.mediaActive && !this.hud) {
+        const rightStart = Math.max(w / 2, this.row.x + this.right.x);
+        const rightW = w - rightStart;
+        if (rightW > 8 && h > 4) {
+          cr.save();
+          trace();
+          cr.clip();
+          cr.rectangle(rightStart, 0, rightW, h);
+          cr.clip();
+          const iw = this.banner.getWidth();
+          const ih = this.banner.getHeight();
+          if (iw > 0 && ih > 0) {
+            const scale = Math.max(rightW / iw, h / ih);
+            const drawW = iw * scale;
+            const drawH = ih * scale;
+            const visibleW = Math.max(1, rightW - r);
+            const dx = rightStart + (visibleW - drawW) / 2;
+            const dy = (h - drawH) / 2;
+            cr.save();
+            cr.translate(dx, dy);
+            cr.scale(scale, scale);
+            cr.setSourceSurface(this.banner as never, 0, 0);
+            cr.paint();
+            cr.restore();
+            const fadeW = Math.min(rightW * 0.42, Math.max(24, rightW * 0.28));
+            const grad = new cairoApi.LinearGradient(rightStart, 0, rightStart + fadeW, 0);
+            const [fr, fg, fb, fa] = colors.fill;
+            grad.addColorStopRGBA(0, fr, fg, fb, Math.max(fa, 0.96));
+            grad.addColorStopRGBA(0.38, fr, fg, fb, fa * 0.6);
+            grad.addColorStopRGBA(1, fr, fg, fb, 0);
+            cr.setSource(grad as never);
+            cr.rectangle(rightStart, 0, fadeW + 1, h);
+            cr.fill();
+          }
+          cr.restore();
+        }
+      }
       if (this.compact) {
+        const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+        cr.save();
+        trace();
+        cr.clip();
+        trace(false);
         cr.setSourceRGBA(...colors.stroke);
-        cr.setLineWidth(1.7);
+        cr.setLineWidth(0.4 * factor);
         cr.stroke();
+        cr.restore();
       }
       cr.$dispose();
     });
@@ -220,15 +308,104 @@ export class DateBar {
     else this.open(tab);
   }
 
-  lyric(line: string) {
+  lyric(line: string, animate = true) {
     const changed = this.line.text !== line;
+    const animateChanged = this.lyricAnimate !== animate;
+    this.lyricAnimate = animate;
     this.line.text = line;
-    this.line.visible = !!line;
-    if (changed && line) slideIn(this.line, 4, 200);
+    this.lyricClone.text = line;
+    this.line.visible = this.lyricClip.visible = !!line;
+    if (!line) {
+      this.stopLyricMarquee();
+      this.lyricClip.width = -1;
+      return;
+    }
+    if (changed || animateChanged) {
+      this.stopLyricMarquee();
+      if (changed) {
+        this.lyricClip.width = -1;
+        slideIn(this.lyricClip, 4, 200);
+      }
+      this.life.after('lyric-marquee', 16, () => this.syncLyricMarquee());
+    }
+  }
+
+  private stopLyricMarquee() {
+    this.life.cancel('lyric-marquee');
+    this.lyricTimeline?.stop();
+    this.lyricTimeline = undefined;
+    this.lyricTrack.translation_x = 0;
+    this.lyricSpacer.visible = false;
+    this.lyricClone.visible = false;
+  }
+
+  private syncLyricMarquee() {
+    if (!this.alive || this.life.closed || !this.lyricClip.mapped || !this.line.visible || !this.line.text) {
+      this.stopLyricMarquee();
+      return;
+    }
+    const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+    const maxClip = Math.round(150 * factor);
+    const leftRoom = this.left.width > 0 ? Math.floor(this.left.width - 10 * factor) : maxClip;
+    const available = Math.min(maxClip, leftRoom);
+    if (available <= 0) return;
+    this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    const textWidth = this.line.get_preferred_width(-1)[1];
+    if (textWidth <= available + 1) {
+      this.stopLyricMarquee();
+      this.lyricTrack.x_align = center;
+      this.lyricClip.width = -1;
+      return;
+    }
+    if (!this.lyricAnimate || !motionAllowed()) {
+      this.stopLyricMarquee();
+      this.lyricTrack.x_align = center;
+      this.lyricClip.width = available;
+      this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+      return;
+    }
+    this.lyricClip.width = available;
+    this.lyricTrack.x_align = Clutter.ActorAlign.START;
+    const gap = Math.round(28 * factor);
+    const distance = textWidth + gap;
+    const pauseMs = 650;
+    const moveMs = Math.max(2200, Math.round((distance / (42 * factor)) * 1000));
+    const totalMs = pauseMs + moveMs;
+    if (this.lyricTimeline && this.lyricSpacer.width === gap && this.lyricTimeline.get_duration() === totalMs)
+      return;
+    this.stopLyricMarquee();
+    this.lyricSpacer.width = gap;
+    this.lyricSpacer.visible = true;
+    this.lyricClone.visible = true;
+    const timeline = (this.lyricTimeline = Clutter.Timeline.new_for_actor(this.lyricClip, totalMs));
+    timeline.set_repeat_count(-1);
+    const pauseShare = pauseMs / totalMs;
+    timeline.connect('new-frame', () => {
+      const progress = timeline.get_progress();
+      this.lyricTrack.translation_x =
+        progress <= pauseShare ? 0 : -distance * ((progress - pauseShare) / (1 - pauseShare));
+    });
+    timeline.start();
   }
 
   lyricWidth(factor: number) {
-    return this.line.visible ? clamp(this.line.get_preferred_width(-1)[1] / factor + 22, 56, 170) : 44;
+    if (!this.line.visible) return 44;
+    const mode = this.line.clutter_text.get_ellipsize();
+    this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    const width = this.line.get_preferred_width(-1)[1];
+    this.line.clutter_text.set_ellipsize(mode);
+    return clamp(width / factor + 22, 56, 170);
+  }
+
+  setBanner(path: string) {
+    if (path === this.bannerPath) return;
+    this.bannerPath = path;
+    try {
+      this.banner = path ? cairoApi.ImageSurface.createFromPNG(path) : undefined;
+    } catch {
+      this.banner = undefined;
+    }
+    this.background.queue_repaint();
   }
 
   configure(showClock: boolean, style: string, frosted = true) {
@@ -258,8 +435,12 @@ export class DateBar {
       this.ring.set_size(size, size);
       this.ring.queue_repaint();
     }
+    const prevBannerState = this.mediaActive && !this.hud;
     this.hud = hud;
+    this.mediaActive = media && !focus;
     this.hudBox.visible = this.hudReadout.visible = !!hud;
+    if (this.banner && prevBannerState !== (this.mediaActive && !this.hud))
+      this.background.queue_repaint();
     if (hud) {
       this.card.waves.visible =
         this.card.small.visible =
@@ -299,7 +480,7 @@ export class DateBar {
       this.leftTab = 'expanded';
       this.left.accessible_name = this.line.text;
     }
-    this.card.small.visible = media && !focus;
+    this.card.small.visible = media && !focus && !this.banner;
     this.time.visible = !!focus;
     this.time.text = focus;
     this.music.visible = !media && !focus;
@@ -368,10 +549,11 @@ export class DateBar {
 
   hide() {
     this.active = false;
+    this.stopLyricMarquee();
     this.calendar.hide();
     this.date.label_actor!.show();
     this.host.remove_all_transitions();
-    for (const item of [this.line, this.hudTitle, this.hudDetail]) {
+    for (const item of [this.lyricClip, this.hudTitle, this.hudDetail]) {
       item.remove_all_transitions();
       item.opacity = 255;
       item.translation_y = 0;
@@ -383,6 +565,8 @@ export class DateBar {
   }
 
   destroy() {
+    this.stopLyricMarquee();
+    this.banner = undefined;
     this.life.close();
     this.host.destroy();
   }

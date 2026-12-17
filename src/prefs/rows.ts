@@ -174,6 +174,13 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   );
   for (const {module, name} of Object.values(activities)) toggle(modules, 'enable-' + module, name);
   const media = group(navigation, 'Media and shelf');
+  select(
+    media,
+    'media-art',
+    'Media artwork',
+    ['album', 'planet', 'sky', 'space', 'aurora', 'sunset', 'sakura'],
+    ['Album artwork', 'Planet', 'Sky', 'Outer space', 'Aurora', 'Sunset', 'Sakura'],
+  );
   toggle(
     media,
     'enable-lyrics',

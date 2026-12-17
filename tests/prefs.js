@@ -75,6 +75,13 @@ if (settings.get_string('appearance') !== 'glass') throw Error('Glass style not 
 appearance.selected = 5;
 if (settings.get_string('appearance') !== 'classic') throw Error('Classic style not applied');
 settings.reset('appearance');
+const mediaArt = combos.find((row) => row.get_name() === 'mirai-media-art');
+if (settings.get_string('media-art') !== 'album') throw Error('Default media-art must be album');
+mediaArt.selected = 1;
+if (settings.get_string('media-art') !== 'planet') throw Error('Planet artwork preset not applied');
+mediaArt.selected = 3;
+if (settings.get_string('media-art') !== 'space') throw Error('Outer space artwork preset not applied');
+settings.reset('media-art');
 win.close();
 await wait(300);
 print(

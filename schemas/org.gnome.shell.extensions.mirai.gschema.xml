@@ -55,6 +55,7 @@
     <key name="hud-duration" type="i"><range min="600" max="8000"/><default>1800</default><summary>System display duration in milliseconds</summary></key>
     <key name="credential-revision" type="i"><range min="0" max="2147483647"/><default>0</default><summary>Refresh linked accounts</summary></key>
     <key name="appearance" type="s"><default>'sky-solid'</default><summary>Sky solid, sky glass, sky deep, pitch black, glass, classic or floating</summary></key>
+    <key name="media-art" type="s"><default>'album'</default><summary>Media artwork source: album, planet, sky, space, aurora, sunset or sakura</summary></key>
     <key name="status-ring" type="s"><default>'off'</default><summary>Ring indicator</summary></key>
     <key name="widget-left" type="s"><default>'tasks'</default><summary>First widget</summary></key>
     <key name="widget-right" type="s"><default>'moon'</default><summary>Second widget</summary></key>

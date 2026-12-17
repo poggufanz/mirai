@@ -12,6 +12,7 @@ import {
   isFrostedAppearance,
   isLightAppearance,
   normalizeAppearance,
+  normalizeMediaArt,
   paint,
 } from '../core/surface';
 import {Artwork} from './artwork';
@@ -163,7 +164,7 @@ export class Notch {
 
   constructor(
     private settings: Gio.Settings,
-    path: string,
+    private path: string,
     preferences: () => void,
   ) {
     this.demo = {...demo, art: Gio.File.new_for_path(path + '/paper-sky.svg').get_uri()};
@@ -181,7 +182,7 @@ export class Notch {
       (joined) => this.syncShelfJoin(joined),
     );
     this.navigation = new Navigation(
-      (id) => this.open(id),
+      (id) => this.open(id, this.tab ? this.pinned : true),
       prefs,
       () => this.close(),
     );
@@ -222,7 +223,7 @@ export class Notch {
       this.services,
       this.pomodoro,
       (id, date) => {
-        this.open(id);
+        this.open(id, this.tab ? this.pinned : true);
         if (id === 'tasks' && this.tab === 'tasks') this.tasks.open(date);
       },
       () => this.power.power,
@@ -424,11 +425,6 @@ export class Notch {
       if (type === Clutter.EventType.BUTTON_PRESS && this.tab !== 'shelf') {
         const [x, y] = e.get_coords();
         if (!this.contains(x, y)) this.close();
-        else {
-          this.pinned = true;
-          this.life.cancel('hover');
-          this.life.cancel('hover-watch');
-        }
       }
       return Clutter.EVENT_PROPAGATE;
     };
@@ -479,7 +475,8 @@ export class Notch {
   }
 
   private pointerInside() {
-    const [x, y] = global.get_pointer();
+    const [x, y, mods] = global.get_pointer();
+    if (this.tab && (mods & Clutter.ModifierType.BUTTON1_MASK)) return true;
     return this.contains(x, y);
   }
 
@@ -660,7 +657,9 @@ export class Notch {
     this.tab = target ? pageFor(target) : fallback;
     if (this.tab === 'hub') {
       this.edit();
-      this.dashboard.show(target && !isPage(target) ? target : undefined);
+      if (target && !isPage(target)) this.dashboard.show(target);
+      else if (!target || this.dashboard.expanded) this.dashboard.draw();
+      else this.dashboard.show(undefined);
     }
     if (this.tab === 'shelf') this.pinned = true;
     this.render();
@@ -753,6 +752,8 @@ export class Notch {
     this.empty.visible = active && state === 'expanded' && !media;
     this.card.actor.visible = active && state === 'expanded' && !!media;
     this.artwork.update(media?.art ?? '');
+    const mediaArt = normalizeMediaArt(this.settings.get_string('media-art'));
+    this.bar.setBanner(mediaArt === 'album' ? '' : this.path + '/art-' + mediaArt + '.png');
     const appearance = normalizeAppearance(this.settings.get_string('appearance'));
     const light = isLightAppearance(appearance);
     const frosted = isFrostedAppearance(appearance) && !this.saving;
@@ -761,7 +762,7 @@ export class Notch {
       state === 'media' && this.debug === 'live' && this.settings.get_boolean('compact-lyrics')
         ? (lyrics.lines[lyrics.index]?.text ?? '')
         : '';
-    this.bar.lyric(compactLine);
+    this.bar.lyric(compactLine, !this.saving);
     const ringMode = this.settings.get_string('status-ring');
     const ring =
       ringMode === 'water' && this.settings.get_boolean('enable-water')

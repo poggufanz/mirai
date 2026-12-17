@@ -75,6 +75,10 @@ export class Dashboard {
     return this.planner.settings.get_boolean('enable-' + activities[id].module);
   }
 
+  get expanded() {
+    return this.section === 'prayer';
+  }
+
   show(section?: HubSection) {
     const previous = this.section;
     const hadDetail = !!this.detail;

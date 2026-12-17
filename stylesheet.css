@@ -61,8 +61,10 @@
   color: #fff;
   font-weight: 700;
 }
-.mirai-panel-lyric {
+.mirai-panel-lyric-clip {
   max-width: 150px;
+}
+.mirai-panel-lyric {
   color: #9ce6cf;
   font-size: 12px;
 }
