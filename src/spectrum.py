@@ -2,6 +2,7 @@
 """Stream 5 smoothed musical frequency bands (0.16..1.00) from the desktop output monitor."""
 import re
 import signal
+import subprocess
 import sys
 
 import gi
@@ -21,13 +22,108 @@ GROUPS = (
     (10, 28),  # Outer right: hi-hat & sparkle (2500-7000 Hz)
 )
 MAG_RE = re.compile(r'magnitude=\(float\)\{([^}]+)\}')
+SINK_RE = re.compile(r'^[A-Za-z0-9._:@-]+$')
 
-pipeline = Gst.parse_launch(
-    'pulsesrc device=@DEFAULT_MONITOR@ ! audioconvert ! audioresample ! '
-    'audio/x-raw,channels=1,rate=16000 ! '
-    'spectrum bands=32 threshold=-72 interval=33000000 post-messages=true message-magnitude=true ! '
-    'fakesink sync=false'
-)
+
+def find_pulse_monitor():
+    try:
+        sink = subprocess.check_output(
+            ['pactl', 'get-default-sink'], text=True, stderr=subprocess.DEVNULL, timeout=1.0
+        ).strip()
+        if not sink or not SINK_RE.match(sink) or sink.endswith('.monitor'):
+            return None
+        monitor = sink + '.monitor'
+        sources = subprocess.check_output(
+            ['pactl', 'list', 'short', 'sources'], text=True, stderr=subprocess.DEVNULL, timeout=1.0
+        )
+        for row in sources.splitlines():
+            cols = row.split()
+            if len(cols) >= 2 and cols[1] == monitor:
+                return monitor
+    except Exception:
+        return None
+    return None
+
+
+def make_source():
+    # Prefer native passive PipeWire sink-monitor capture:
+    # - stream.capture.sink=true + node.dont-fallback=true guarantees we NEVER open a
+    #   microphone (no GNOME orange mic privacy icon, no Bluetooth HFP/HSP quality drop).
+    # - node.passive=true prevents forcing PipeWire's audio sink to a small quantum/latency,
+    #   eliminating speaker/headphone crackling and buffer underruns.
+    if Gst.ElementFactory.find('pipewiresrc') is not None:
+        src = Gst.ElementFactory.make('pipewiresrc', 'src')
+        if src is not None:
+            props = Gst.Structure.new_empty('props')
+            for key, value in (
+                ('media.type', 'Audio'),
+                ('media.category', 'Capture'),
+                ('media.role', 'DSP'),
+                ('stream.capture.sink', 'true'),
+                ('stream.monitor', 'true'),
+                ('node.passive', 'true'),
+                ('node.dont-fallback', 'true'),
+                ('node.autoconnect', 'true'),
+                ('application.name', 'Mirai'),
+            ):
+                props.set_value(key, value)
+            src.set_property('do-timestamp', True)
+            src.set_property('stream-properties', props)
+            return src
+    # PulseAudio fallback: require an explicitly verified *.monitor source so pulsesrc
+    # can never silently fall back to the default microphone, and use relaxed buffering
+    # (50ms latency / 120ms buffer) so the hardware sink quantum stays untouched.
+    if Gst.ElementFactory.find('pulsesrc') is not None:
+        monitor = find_pulse_monitor()
+        if monitor:
+            src = Gst.ElementFactory.make('pulsesrc', 'src')
+            if src is not None:
+                props = Gst.Structure.new_empty('props')
+                props.set_value('media.role', 'abstract')
+                props.set_value('application.name', 'Mirai')
+                src.set_property('device', monitor)
+                src.set_property('buffer-time', 120000)
+                src.set_property('latency-time', 50000)
+                src.set_property('stream-properties', props)
+                return src
+    return None
+
+
+def build_pipeline():
+    src = make_source()
+    if src is None:
+        return None
+    pipe = Gst.Pipeline.new('mirai-spectrum')
+    # Keep upstream at native sink sample rates (>= 44.1 kHz) so GStreamer downsamples
+    # locally instead of negotiating 16 kHz on PipeWire/PulseAudio.
+    native_caps = Gst.ElementFactory.make('capsfilter', 'native')
+    native_caps.set_property('caps', Gst.Caps.from_string('audio/x-raw,rate=[44100,192000]'))
+    conv = Gst.ElementFactory.make('audioconvert', 'conv')
+    resamp = Gst.ElementFactory.make('audioresample', 'resamp')
+    fft_caps = Gst.ElementFactory.make('capsfilter', 'fft')
+    fft_caps.set_property('caps', Gst.Caps.from_string('audio/x-raw,channels=1,rate=16000'))
+    spec = Gst.ElementFactory.make('spectrum', 'spec')
+    spec.set_property('bands', 32)
+    spec.set_property('threshold', -72)
+    spec.set_property('interval', 33000000)
+    spec.set_property('post-messages', True)
+    spec.set_property('message-magnitude', True)
+    sink = Gst.ElementFactory.make('fakesink', 'sink')
+    sink.set_property('sync', False)
+    elements = (src, native_caps, conv, resamp, fft_caps, spec, sink)
+    if any(el is None for el in elements):
+        return None
+    for el in elements:
+        pipe.add(el)
+    for a, b in zip(elements, elements[1:]):
+        if not a.link(b):
+            return None
+    return pipe
+
+
+pipeline = build_pipeline()
+if pipeline is None:
+    sys.exit(1)
 bus = pipeline.get_bus()
 bus.add_signal_watch()
 loop = GLib.MainLoop()

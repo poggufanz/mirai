@@ -3,8 +3,8 @@
   "name": "Mirai",
   "description": "GNOME’s native clock with media, lyrics, a file and text shelf, tasks, calendar, focus sessions, water, prayer times, widgets, OCR and Mirai AI.",
   "url": "https://github.com/poggufanz/mirai",
-  "version": 10,
-  "version-name": "2.6.0",
+  "version": 11,
+  "version-name": "2.6.1",
   "shell-version": [
     "46",
     "50",
