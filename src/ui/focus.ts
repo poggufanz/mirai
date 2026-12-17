@@ -42,7 +42,7 @@ export class Focus {
           'Reset round',
           'view-refresh-symbolic',
           () => {
-            this.session = this.newSession();
+            this.session.timer.reset();
             this.tick();
           },
           'mirai-small',

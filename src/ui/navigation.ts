@@ -12,7 +12,7 @@ const targetWidths: Record<Page, number> = {expanded: 70, hub: 60, tasks: 86, sh
 const iconSpacing = 76;
 
 export class Navigation {
-  readonly actor = new St.BoxLayout({style_class: 'mirai-header'});
+  readonly actor = new St.BoxLayout({style_class: 'mirai-header', reactive: true});
   readonly buttons = new Map<Page, St.Button>();
   readonly life = new Lifetime();
   readonly order = allPages;
@@ -101,6 +101,16 @@ export class Navigation {
       button.connect('notify::mapped', update);
       button.connect('clicked', () => this.hideName());
     }
+  }
+
+  setTheme(tone: 'dark' | 'light' | 'sky-deep') {
+    const cls =
+      tone === 'light'
+        ? 'mirai-tooltip mirai-light'
+        : tone === 'sky-deep'
+          ? 'mirai-tooltip mirai-sky-deep'
+          : 'mirai-tooltip';
+    if (this.tooltip.style_class !== cls) this.tooltip.style_class = cls;
   }
 
   private pointerOver(actor: Clutter.Actor) {

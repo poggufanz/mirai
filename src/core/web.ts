@@ -2,12 +2,14 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 import {credential} from './accounts';
+import {isPublicIp, publicHttpsHost} from './url';
 
 export type RequestOptions = {
   key?: string;
   body?: unknown;
   event?: (json: unknown) => void;
   maxBytes?: number;
+  publicOnly?: boolean;
 };
 
 export class WebError extends Error {}
@@ -101,7 +103,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.3 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.4 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private running = new Map<string, Gio.Cancellable>();
   private closed = false;
@@ -139,6 +141,21 @@ export class Web {
   async bytes(url: string, cancel: Gio.Cancellable, options: RequestOptions = {}) {
     if (!url.startsWith('https://') || this.closed || cancel.is_cancelled())
       throw new WebError('Request cancelled.');
+    if (options.publicOnly) {
+      const host = publicHttpsHost(url);
+      if (!host) throw new WebError('Invalid address.');
+      const addresses = await new Promise<Gio.InetAddress[]>((resolve, reject) => {
+        Gio.Resolver.get_default().lookup_by_name_async(host, cancel, (resolver, res) => {
+          try {
+            resolve(resolver?.lookup_by_name_finish(res) ?? []);
+          } catch {
+            reject(new WebError('Invalid address.'));
+          }
+        });
+      });
+      if (!addresses.length || addresses.some((a) => !isPublicIp(a.to_string() ?? '')))
+        throw new WebError('Invalid address.');
+    }
     const msg = Soup.Message.new(options.body ? 'POST' : 'GET', url);
     if (!msg) throw new WebError('Invalid address.');
     msg.add_flags(Soup.MessageFlags.NO_REDIRECT);

@@ -15,6 +15,7 @@ import {
   validText,
   type ClipboardData,
   type ShelfData,
+  type SurfaceTone,
   type TrayMessage,
 } from '../core/files';
 
@@ -43,11 +44,11 @@ const win = new Gtk.Window({
 });
 const css = new Gtk.CssProvider();
 let surfaceKey: string | undefined;
-function theme(color = paint(fallbackTint, true).bottom, light = false) {
-  const key = color + '|' + Number(light);
+function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'dark') {
+  const key = color + '|' + tone;
   if (key === surfaceKey) return;
   surfaceKey = key;
-  if (light) {
+  if (tone === 'light') {
     css.load_from_string(`
       window { background: transparent; color: #0c1d36; }
       .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 5px 16px 14px; }
@@ -63,11 +64,35 @@ function theme(color = paint(fallbackTint, true).bottom, light = false) {
       button { color: #163760; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
       .file { padding: 1px 6px; }
       .file button { padding: 3px 6px; }
-      button:disabled { color: #67809f; }
+      button:disabled { color: #4f6c91; }
       entry { color: #0c1d36; padding: 4px 10px; font-size: 13px; }
       entry:focus-within { border-color: #1760bd; }
       .caption, entry placeholder, entry text placeholder { color: #1f395c; font-size: 12px; opacity: 1; }
       .drop-zone { border: 1px dashed rgba(18,60,120,0.28); padding: 8px 12px; }
+    `);
+    return;
+  }
+  if (tone === 'sky-deep') {
+    css.load_from_string(`
+      window { background: transparent; color: #f4f8ff; }
+      .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 5px 16px 14px; }
+      .tray:drop(active) { box-shadow: inset 0 0 0 1px #dbeaff; }
+      .file, .drop-zone, entry {
+        background: rgba(255,255,255,0.12);
+        border: 1px solid rgba(255,255,255,0.22);
+        border-radius: 10px;
+        padding: 2px 6px;
+      }
+      .file:hover, button:hover { background: rgba(255,255,255,0.18); }
+      .file.selected, button:checked { background: rgba(255,255,255,0.26); color: #ffffff; }
+      button { color: #e8f2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
+      .file { padding: 1px 6px; }
+      .file button { padding: 3px 6px; }
+      button:disabled { color: #c7ddff; }
+      entry { color: #ffffff; padding: 4px 10px; font-size: 13px; }
+      entry:focus-within { border-color: #ffffff; }
+      .caption, entry placeholder, entry text placeholder { color: #e2eeff; font-size: 12px; opacity: 1; }
+      .drop-zone { border: 1px dashed rgba(255,255,255,0.34); padding: 8px 12px; }
     `);
     return;
   }
@@ -93,7 +118,7 @@ function theme(color = paint(fallbackTint, true).bottom, light = false) {
     .drop-zone { border: 1px dashed rgba(255,255,255,0.2); padding: 8px 12px; }
   `);
 }
-theme(initial.surface, initial.light);
+theme(initial.surface, initial.tone);
 Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8, css_classes: ['tray']});
 win.set_child(box);
@@ -107,7 +132,18 @@ const caption = new Gtk.Label({
 const switcher = new Gtk.Button({css_classes: ['flat']});
 const multi = new Gtk.ToggleButton({label: 'Select', css_classes: ['flat']});
 const clear = new Gtk.Button({label: 'Clear', css_classes: ['flat']});
-for (const item of [caption, switcher, multi, clear]) head.append(item);
+const undoClear = new Gtk.Button({label: 'Undo', css_classes: ['flat'], visible: false});
+let clearedState: {files: string[]; texts: string[]} | undefined;
+let undoTimer = 0;
+function clearUndo() {
+  if (undoTimer) {
+    GLib.Source.remove(undoTimer);
+    undoTimer = 0;
+  }
+  clearedState = undefined;
+  undoClear.visible = false;
+}
+for (const item of [caption, undoClear, switcher, multi, clear]) head.append(item);
 box.append(head);
 const list = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4});
 const scroll = new Gtk.ScrolledWindow({
@@ -293,11 +329,28 @@ switcher.connect('clicked', () => {
   showingHistory = !showingHistory;
   draw();
 });
+undoClear.connect('clicked', () => {
+  if (!clearedState) return;
+  files = clearedState.files;
+  texts = clearedState.texts;
+  clearUndo();
+  update();
+});
 clear.connect('clicked', () => {
   if (showingHistory) {
     send({clear: true});
     return;
   }
+  if (!files.length && !texts.length) return;
+  clearUndo();
+  clearedState = {files: [...files], texts: [...texts]};
+  undoClear.visible = true;
+  undoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 6000, () => {
+    undoTimer = 0;
+    clearedState = undefined;
+    undoClear.visible = false;
+    return GLib.SOURCE_REMOVE;
+  });
   if (selected.size) files = files.filter((uri) => !selected.has(uri));
   else {
     files = [];
@@ -354,7 +407,7 @@ function read(control: Gio.DataInputStream) {
         return;
       }
       const next = JSON.parse(line) as ClipboardData;
-      theme(next.surface, next.light);
+      theme(next.surface, next.tone);
       const redraw = enabled !== next.enabled || showingHistory;
       history = next.history;
       enabled = next.enabled;

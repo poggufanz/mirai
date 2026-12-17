@@ -9,13 +9,13 @@ export class Ocr {
 
   constructor(
     private path: string,
-    private status: (text: string, result?: string) => void,
+    private status: (text: string, result?: string, failed?: boolean) => void,
   ) {}
 
   async start(language: string) {
     if (this.selector || this.running) return;
     if (!/^[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+){0,5}$/.test(language)) {
-      this.status('Check OCR languages in Preferences');
+      this.status('Check OCR languages in Preferences', undefined, true);
       return;
     }
     const cancel = (this.running = new Gio.Cancellable());
@@ -37,7 +37,8 @@ export class Ocr {
       ).trim();
       if (!cancel.is_cancelled()) this.status(text ? 'Copied to clipboard' : 'No text detected', text);
     } catch {
-      if (!cancel.is_cancelled() && !this.selector) this.status('Check Tesseract and language data');
+      if (!cancel.is_cancelled() && !this.selector)
+        this.status('OCR failed — check Tesseract and language data (' + language + ')', undefined, true);
     } finally {
       this.selector = undefined;
       this.running = undefined;

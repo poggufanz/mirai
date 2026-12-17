@@ -27,7 +27,7 @@ import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
-import {normalizeState, view, type Tab, type Debug, type View} from '../core/state';
+import {needsMediaClock, normalizeState, view, type Tab, type Debug, type View} from '../core/state';
 import {MprisController, type Media} from '../core/mpris';
 import {meter, PowerMonitor, SystemController, type Hud} from '../core/system';
 import {action, copy, icon, label, row, scrollable, space, stack} from './widgets';
@@ -148,13 +148,15 @@ export class Notch {
   private hidden = false;
   private last?: View;
   private anchor?: number;
-  private resize = () => this.life.after('resize', 1, () => this.render());
+  private layoutKey = '';
+  private resize = () => this.life.after('resize', 16, () => this.render());
   private card = new MediaCard(
     async (method, value) => {
       if (this.debug === 'live') await this.player?.control(method, value);
     },
     () => this.player?.cycle(),
     this.resize,
+    () => this.services.retryLyrics(),
   );
   private bar = new DateBar(this.card, (target) =>
     this.open(this.available(pageFor(target)) ? target : undefined),
@@ -197,26 +199,33 @@ export class Notch {
     this.ask = new Ask(settings, this.services.web, resize, () => {
       if (this.tab === 'ask') this.edit(this.ask.input);
     });
-    this.ocr = new Ocr(path, (detail, result) => {
+    this.ocr = new Ocr(path, (detail, result, failed) => {
       if (this.life.closed || !settings.get_boolean('enable-ocr') || this.locked) return;
       if (result) {
         copy(result);
         this.shelf.recognized(result);
+      } else if (failed) {
+        this.shelf.ocrError(detail);
       }
       this.flash({
         kind: 'notification',
         title: 'Smart OCR',
         detail,
-        icon: 'edit-copy-symbolic',
-        action: result && this.available('shelf') ? () => this.open('shelf') : undefined,
+        icon: failed ? 'dialog-warning-symbolic' : 'edit-copy-symbolic',
+        action: (result || failed) && this.available('shelf') ? () => this.open('shelf') : undefined,
       });
     });
     const edit = (entry?: St.Entry) => this.edit(entry);
-    this.tasks = new Tasks(this.planner, resize, edit);
+    this.tasks = new Tasks(this.planner, resize, edit, () => this.services.retryCalendar());
     this.pomodoro = new Focus(this.planner, (time, notice) => {
+      const wasActive = !!this.focus;
       this.focus = time;
       if (notice) this.remind({page: 'timer', title: 'Focus timer', detail: notice});
-      this.render();
+      if (wasActive === !!time && !notice) {
+        if (this.last === 'focus' && !this.hidden) this.bar.setFocusText(time);
+      } else {
+        this.render();
+      }
     });
     this.dashboard = new Dashboard(
       this.planner,
@@ -390,7 +399,7 @@ export class Notch {
     const hover = () => this.onHover();
     this.actor.connect('notify::hover', hover);
     this.bar.mount(sync, hover, () => this.scheduleAlign());
-    for (const area of [this.bar.host, this.actor])
+    for (const area of [this.bar.host, this.navigation.actor])
       area.connect('scroll-event', (_a, event) =>
         this.hidden || this.hud ? Clutter.EVENT_PROPAGATE : this.navigation.scroll(this.tab, event),
       );
@@ -400,6 +409,8 @@ export class Notch {
       if (!this.tab || this.hidden) return Clutter.EVENT_PROPAGATE;
       const type = e.type();
       if (type === Clutter.EventType.KEY_PRESS && e.get_key_symbol() === Clutter.KEY_Escape) {
+        if (this.tab === 'tasks' && this.tasks.escape()) return Clutter.EVENT_STOP;
+        if (this.tab === 'hub' && this.dashboard.escape()) return Clutter.EVENT_STOP;
         this.close();
         return Clutter.EVENT_STOP;
       }
@@ -408,7 +419,9 @@ export class Notch {
       if (
         type === Clutter.EventType.KEY_PRESS &&
         this.hovered &&
-        !(global.stage.key_focus instanceof Clutter.Text)
+        !this.grab &&
+        !(global.stage.key_focus instanceof Clutter.Text) &&
+        !(global.stage.key_focus && this.body.contains(global.stage.key_focus))
       ) {
         const key = e.get_key_symbol();
         if (key === Clutter.KEY_Left || key === Clutter.KEY_Right) {
@@ -617,14 +630,17 @@ export class Notch {
     this.bar.setFullscreen(!hide && !!Main.layoutManager.primaryMonitor?.inFullscreen);
     if (hide !== this.hidden) {
       this.anchor = undefined;
+      this.layoutKey = '';
       this.hidden = hide;
       this.edit();
       this.actor.remove_all_transitions();
       this.actor.hide();
       this.actor.reactive = false;
       if (hide) {
-        this.ask.cancel();
-        this.ocr.cancel();
+        if (!nativeBanner) {
+          this.ask.cancel();
+          this.ocr.cancel();
+        }
         this.life.cancel('hover');
         this.life.cancel('hover-watch');
         this.bar.hide();
@@ -715,6 +731,7 @@ export class Notch {
 
   private render() {
     if (this.hidden) {
+      this.player?.setTracking(false);
       this.shelf.place(false, 0, 0, 0);
       this.card.animate(false, false);
       return;
@@ -726,6 +743,16 @@ export class Notch {
       media: !!this.media,
       focus: !!this.focus,
     });
+    this.player?.setTracking(
+      needsMediaClock({
+        hidden: this.hidden,
+        debug: this.debug,
+        state,
+        mediaEnabled: this.available('expanded'),
+        compactLyrics: this.settings.get_boolean('compact-lyrics'),
+        lyricsEnabled: this.settings.get_boolean('enable-lyrics'),
+      }),
+    );
     const changed = this.last !== state;
     if (changed) {
       if (this.last === 'ask') this.ask.cancel();
@@ -794,12 +821,15 @@ export class Notch {
     const background =
       'background-gradient-start: ' + colors.top + '; background-gradient-end: ' + colors.bottom + ';';
     if (this.content.style !== background) this.content.style = background;
-    const actorClass = light
-      ? 'mirai-notch mirai-light'
-      : appearance === 'sky-deep'
-        ? 'mirai-notch mirai-sky-deep'
-        : 'mirai-notch';
+    const tone = light ? 'light' : appearance === 'sky-deep' ? 'sky-deep' : 'dark';
+    const actorClass =
+      tone === 'light'
+        ? 'mirai-notch mirai-light'
+        : tone === 'sky-deep'
+          ? 'mirai-notch mirai-sky-deep'
+          : 'mirai-notch';
     if (this.actor.style_class !== actorClass) this.actor.style_class = actorClass;
+    this.navigation.setTheme(tone);
     const joined = tray && this.shelf.joined;
     const surfaceClass = joined
       ? 'mirai-surface mirai-shelf mirai-joined'
@@ -807,7 +837,7 @@ export class Notch {
         ? 'mirai-surface mirai-shelf'
         : 'mirai-surface';
     if (this.content.style_class !== surfaceClass) this.content.style_class = surfaceClass;
-    this.shelf.setSurface(colors.bottom, glass && tray, light);
+    this.shelf.setSurface(colors.bottom, glass && tray, tone);
     setFrost(this.frost, glass, joined, light);
     this.layout(state, changed, tray);
   }
@@ -854,9 +884,10 @@ export class Notch {
       this.anchor === undefined || monitor.inFullscreen
         ? bounds.x
         : this.anchor - (width * scale) / 2;
-    const y = this.bar.host.mapped
+    const barBottom = this.bar.host.mapped
       ? this.bar.host.get_transformed_position()[1] + this.bar.host.get_transformed_size()[1]
-      : monitor.y + Main.layoutManager.panelBox.height;
+      : 0;
+    const y = Math.max(barBottom, monitor.y + Main.layoutManager.panelBox.height);
     this.content.width = width;
     this.actor.set_scale(scale, scale);
     const duration = this.actor.width > 0 && motionAllowed() ? this.ms(changed ? 240 : 210) : 0;
@@ -874,6 +905,7 @@ export class Notch {
     );
     if (!this.panel.visible) {
       // A collapsed notch has no surface, paint or input region below the panel.
+      this.layoutKey = '';
       this.edit();
       this.actor.remove_all_transitions();
       this.body.remove_all_transitions();
@@ -902,18 +934,22 @@ export class Notch {
     this.viewport.vscrollbar_policy =
       naturalHeight > budget ? St.PolicyType.AUTOMATIC : St.PolicyType.NEVER;
     const height = Math.min(budget, naturalHeight);
-    this.actor.ease({
-      x,
-      y,
-      width,
-      height,
-      duration,
-      mode: Clutter.AnimationMode.EASE_OUT_QUINT,
-      onComplete: () => {
-        this.scheduleAlign();
-        if (this.tab && !this.pinned) this.syncHover();
-      },
-    });
+    const nextLayout = [x.toFixed(2), y.toFixed(2), width, height].join('|');
+    if (changed || nextLayout !== this.layoutKey) {
+      this.layoutKey = nextLayout;
+      this.actor.ease({
+        x,
+        y,
+        width,
+        height,
+        duration,
+        mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+        onComplete: () => {
+          this.scheduleAlign();
+          if (this.tab && !this.pinned) this.syncHover();
+        },
+      });
+    }
     if (changed) {
       this.body.remove_all_transitions();
       this.body.opacity = duration ? 0 : 255;
@@ -988,6 +1024,7 @@ export class Notch {
     this.power.stop();
     this.services.destroy();
     this.planner.destroy();
+    this.tasks.destroy();
     this.pomodoro.destroy();
     this.navigation.life.close();
     this.actor.remove_all_transitions();

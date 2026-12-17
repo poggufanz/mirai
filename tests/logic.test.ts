@@ -1,10 +1,11 @@
 import './activities.test';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {view, normalizeState, batteryEvent, selectPlayer} from '../src/core/state';
+import {view, normalizeState, batteryEvent, selectPlayer, needsMediaClock} from '../src/core/state';
 import {formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
 import {mergeFiles, removeFile} from '../src/core/files';
+import {isPublicIp, publicHttpsHost} from '../src/core/url';
 
 test('live view restores compact activity after HUD, pinned shelf wins over media', () => {
   assert.equal(normalizeState('bad'), 'live');
@@ -88,4 +89,52 @@ test('the notch preserves the native date width and both shortcuts at every scal
     assert.ok(narrow * scale >= 174 + 2 * 44);
     assert.equal(notchWidth(420, 110, 44, scale), 420);
   }
+});
+test('public artwork URLs reject HTTP, localhost, credentials, private and mapped IPs', () => {
+  for (const bad of [
+    'http://example.com/art.png',
+    'http://127.0.0.1:8080/art.png',
+    'https://localhost/art.png',
+    'https://sub.localhost/art.png',
+    'https://printer.local/art.png',
+    'https://user:pass@cdn.example.com/art.png',
+    'https://127.0.0.1/art.png',
+    'https://10.0.0.1/art.png',
+    'https://172.16.0.5/art.png',
+    'https://192.168.1.1/art.png',
+    'https://100.64.0.1/art.png',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://[::1]/art.png',
+    'https://[::ffff:127.0.0.1]/art.png',
+    'https://[::ffff:169.254.169.254]/art.png',
+    'https://[fc00::1]/art.png',
+    'https://[fe80::1]/art.png',
+    'https://2130706433/art.png',
+    'https://0x7f000001/art.png',
+    'https://0177.0.0.1/art.png',
+  ]) {
+    assert.equal(publicHttpsHost(bad), null, 'Expected rejection for ' + bad);
+  }
+  assert.equal(publicHttpsHost('https://i.scdn.co/image/abc'), 'i.scdn.co');
+  assert.equal(publicHttpsHost('https://1.1.1.1/cover.png'), '1.1.1.1');
+  assert.equal(isPublicIp('8.8.8.8'), true);
+  assert.equal(isPublicIp('2606:4700:4700::1111'), true);
+  assert.equal(isPublicIp('::ffff:192.168.0.1'), false);
+  assert.equal(isPublicIp('::ffff:8.8.8.8'), true);
+});
+test('MPRIS clock polling runs only when media UI or compact lyrics are visible', () => {
+  const base = {
+    hidden: false,
+    debug: 'live' as const,
+    state: 'media' as const,
+    mediaEnabled: true,
+    compactLyrics: false,
+    lyricsEnabled: true,
+  };
+  assert.equal(needsMediaClock(base), false);
+  assert.equal(needsMediaClock({...base, compactLyrics: true}), true);
+  assert.equal(needsMediaClock({...base, compactLyrics: true, lyricsEnabled: false}), false);
+  assert.equal(needsMediaClock({...base, state: 'expanded'}), true);
+  assert.equal(needsMediaClock({...base, state: 'expanded', hidden: true}), false);
+  assert.equal(needsMediaClock({...base, state: 'hub'}), false);
 });

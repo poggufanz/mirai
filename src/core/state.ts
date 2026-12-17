@@ -42,3 +42,16 @@ export function batteryEvent(prev: Power | undefined, now: Power) {
 export function selectPlayer<T extends {playing: boolean; order: number}>(players: T[]): T | undefined {
   return players.sort((a, b) => Number(b.playing) - Number(a.playing) || b.order - a.order)[0];
 }
+
+export function needsMediaClock(input: {
+  hidden: boolean;
+  debug: Debug;
+  state: View;
+  mediaEnabled: boolean;
+  compactLyrics: boolean;
+  lyricsEnabled: boolean;
+}) {
+  if (input.hidden || input.debug !== 'live' || !input.mediaEnabled) return false;
+  if (input.state === 'expanded') return true;
+  return input.state === 'media' && input.compactLyrics && input.lyricsEnabled;
+}

@@ -10,6 +10,7 @@ import {clamp, formatTime} from '../core/format';
 import {Lifetime} from '../core/lifetime';
 import type {Media, MprisController} from '../core/mpris';
 import {
+  action,
   button,
   center,
   icon,
@@ -19,6 +20,7 @@ import {
   row,
   scrollable,
   singleLine,
+  space,
   stack,
 } from './widgets';
 
@@ -224,6 +226,7 @@ export class MediaCard {
     private command: MprisController['control'],
     private cycle: () => void,
     private resize: () => void,
+    private retryLyrics: () => void = () => {},
   ) {
     for (let i = 0; i < 5; i++) {
       const bar = new St.Widget({style_class: 'mirai-bar', height: 16, y_align: center});
@@ -377,12 +380,12 @@ export class MediaCard {
     this.source.visible = count > 1;
     this.source.text = count > 1 ? source + '  ·  Click artwork to switch' : '';
 
-    const {lines, index, status} = data;
+    const {lines, index, status, failed} = data;
     const dual = this.split && this.showSplitLyrics;
     const start = Math.max(0, Math.min(index - 1, lines.length - 3));
     const text = lines.slice(start, start + 3);
     const hint = dual && !lines.length && !status && !lyricsEnabled ? 'Turn on Synced lyrics in Preferences.' : '';
-    const key = JSON.stringify([text, index, status, hint, dual, this.wrapLyrics]);
+    const key = JSON.stringify([text, index, status, !!failed, hint, dual, this.wrapLyrics]);
     if (this.lastLyric === key) return;
     this.lastLyric = key;
     this.lyricLines.destroy_all_children();
@@ -391,7 +394,15 @@ export class MediaCard {
     this.lyricButton.reactive = this.lyricButton.can_focus = !dual && !!text.length;
     this.lyricButton.accessible_name = this.wrapLyrics ? 'Show three lines' : 'Wrap lyrics';
     this.lyricBody.vadjustment.value = 0;
-    if (status || hint) this.lyricLines.add_child(label(status || hint, 'mirai-muted', true));
+    if (status || hint) {
+      const msg = label(status || hint, 'mirai-muted', true);
+      msg.x_expand = true;
+      this.lyricLines.add_child(
+        failed
+          ? row(msg, space(), action('Retry lyrics', () => this.retryLyrics(), 'mirai-chip'))
+          : msg,
+      );
+    }
     for (const line of text) {
       const active = line === lines[index];
       const value = line.text || '♪';

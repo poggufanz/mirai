@@ -9,7 +9,8 @@ import {forecast, type Weather} from './weather';
 import {calendarLink, Web, WebError} from './web';
 
 const halfHour = 1800000;
-export type Lyrics = {lines: Lyric[]; index: number; status: string};
+const backoff = [15000, 45000, 120000, 300000, halfHour];
+export type Lyrics = {lines: Lyric[]; index: number; status: string; failed?: boolean};
 const empty = (): Lyrics => ({lines: [], index: -1, status: ''});
 
 export class Services {
@@ -20,6 +21,9 @@ export class Services {
   weatherStatus = '';
   private weatherKey = '';
   private weatherUntil = 0;
+  private weatherAttempt = 0;
+  private calendarAttempt = 0;
+  private lastMedia?: Media;
   private song = '';
   private position = 0;
   private announced = '';
@@ -55,6 +59,7 @@ export class Services {
   }
 
   updateMedia(media?: Media) {
+    this.lastMedia = media;
     this.position = media?.position ?? 0;
     const enabled = this.planner.settings.get_boolean('enable-lyrics');
     const key =
@@ -97,6 +102,7 @@ export class Services {
         },
         (result) => {
           this.lyrics.lines = result.lines;
+          this.lyrics.failed = false;
           this.lyrics.status = result.lines.length
             ? ''
             : result.instrumental
@@ -106,12 +112,20 @@ export class Services {
           this.changed();
         },
         (message) => {
+          this.lyrics.failed = true;
           this.lyrics.status = message;
           this.changed();
         },
       );
     });
     return true;
+  }
+
+  retryLyrics() {
+    if (!this.lastMedia) return;
+    this.song = '';
+    this.updateMedia(this.lastMedia);
+    this.changed();
   }
 
   private advance() {
@@ -121,7 +135,7 @@ export class Services {
     return true;
   }
 
-  updateWeather() {
+  updateWeather(force = false) {
     const s = this.planner.settings;
     const active =
       s.get_boolean('enable-weather') &&
@@ -129,15 +143,19 @@ export class Services {
       widgetPair(s.get_string('widget-left'), s.get_string('widget-right')).includes('weather');
     const {lat, lon} = this.planner.place;
     const query = active ? 'lat=' + lat.toFixed(2) + '&lon=' + lon.toFixed(2) : '';
-    if (query === this.weatherKey && (!active || this.weatherUntil > Date.now())) return;
+    const samePlace = query === this.weatherKey;
+    if (!force && samePlace && (!active || this.weatherUntil > Date.now())) return;
     this.life.cancel('weather');
     this.web.cancel('weather');
     this.weatherKey = query;
-    this.weather = undefined;
+    if (!active || !samePlace) {
+      this.weather = undefined;
+      this.weatherAttempt = 0;
+    }
     this.weatherStatus = '';
     if (!active) return;
     this.weatherUntil = Date.now() + halfHour;
-    this.life.after('weather', 900, () => {
+    this.life.after('weather', force ? 10 : 900, () => {
       void this.web.run(
         'weather',
         async (cancel) => {
@@ -147,26 +165,42 @@ export class Services {
           return result;
         },
         (data) => {
+          this.weatherAttempt = 0;
           this.weather = data;
+          this.weatherStatus = '';
+          this.weatherUntil = Date.now() + halfHour;
+          this.life.after('weather', halfHour, () => this.updateWeather(true));
           this.changed();
         },
         (message) => {
+          const delay = backoff[Math.min(this.weatherAttempt++, backoff.length - 1)];
+          this.weatherUntil = Date.now() + delay;
           this.weatherStatus = message;
+          this.life.after('weather', delay, () => this.updateWeather(true));
           this.changed();
         },
       );
     });
   }
 
+  retryWeather() {
+    this.weatherAttempt = 0;
+    this.updateWeather(true);
+    this.changed();
+  }
+
   updateCalendar(reset = true) {
     const {settings} = this.planner;
     this.life.cancel('calendar');
     this.web.cancel('calendar');
-    if (reset) this.planner.events = [];
+    const active = settings.get_boolean('enable-calendar') && settings.get_boolean('enable-tasks');
+    if (!active || reset) {
+      this.planner.events = [];
+      this.calendarAttempt = 0;
+    }
     this.planner.calendarStatus = '';
-    if (!settings.get_boolean('enable-calendar') || !settings.get_boolean('enable-tasks')) return;
+    if (!active) return;
     this.planner.calendarStatus = 'Updating Google Calendar…';
-    this.life.after('calendar', halfHour, () => this.updateCalendar(false));
     void this.web.run(
       'calendar',
       async (cancel) => {
@@ -179,15 +213,25 @@ export class Services {
         return events;
       },
       (events) => {
+        this.calendarAttempt = 0;
         this.planner.events = events;
         this.planner.calendarStatus = '';
+        this.life.after('calendar', halfHour, () => this.updateCalendar(false));
         this.changed();
       },
       (message) => {
+        const delay = backoff[Math.min(this.calendarAttempt++, backoff.length - 1)];
         this.planner.calendarStatus = message;
+        this.life.after('calendar', delay, () => this.updateCalendar(false));
         this.changed();
       },
     );
+  }
+
+  retryCalendar() {
+    this.calendarAttempt = 0;
+    this.updateCalendar(false);
+    this.changed();
   }
 
   destroy() {

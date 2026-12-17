@@ -7,7 +7,7 @@ import type {Web} from '../core/web';
 const maxBytes = 4 * 1024 * 1024;
 const priority = GLib.PRIORITY_LOW;
 
-async function localStream(file: Gio.File, cancel: Gio.Cancellable) {
+async function localBytes(file: Gio.File, cancel: Gio.Cancellable) {
   const info = await new Promise<Gio.FileInfo>((resolve, reject) => {
     file.query_info_async(
       'standard::size,standard::type',
@@ -23,8 +23,9 @@ async function localStream(file: Gio.File, cancel: Gio.Cancellable) {
       },
     );
   });
-  if (info.get_file_type() !== Gio.FileType.REGULAR || info.get_size() > maxBytes) return;
-  return new Promise<Gio.FileInputStream>((resolve, reject) => {
+  const size = info.get_size();
+  if (info.get_file_type() !== Gio.FileType.REGULAR || size <= 0 || size > maxBytes) return null;
+  const stream = await new Promise<Gio.FileInputStream>((resolve, reject) => {
     file.read_async(priority, cancel, (_, result) => {
       try {
         resolve(file.read_finish(result));
@@ -33,6 +34,35 @@ async function localStream(file: Gio.File, cancel: Gio.Cancellable) {
       }
     });
   });
+  try {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (!cancel.is_cancelled()) {
+      const next = await new Promise<Uint8Array>((resolve, reject) => {
+        stream.read_bytes_async(32768, priority, cancel, (_, res) => {
+          try {
+            resolve(stream.read_bytes_finish(res).get_data() ?? new Uint8Array());
+          } catch (e) {
+            reject(e);
+          }
+        });
+      });
+      if (!next.length) break;
+      length += next.length;
+      if (length > maxBytes) return null;
+      chunks.push(next);
+    }
+    if (cancel.is_cancelled() || !length) return null;
+    const data = new Uint8Array(length);
+    let offset = 0;
+    for (const part of chunks) {
+      data.set(part, offset);
+      offset += part.length;
+    }
+    return new GLib.Bytes(data);
+  } finally {
+    stream.close_async(priority, null, null);
+  }
 }
 
 async function sample(input: Gio.InputStream, cancel: Gio.Cancellable) {
@@ -70,17 +100,19 @@ export class Artwork {
     this.uri = uri;
     this.web.cancel('artwork');
     this.tint = fallbackTint;
+    this.display(this.fallback);
     const local = uri.startsWith('file:///');
     const remote = uri.startsWith('https://');
-    const file = local || uri.startsWith('http://') ? Gio.File.new_for_uri(uri) : null;
-    this.display(file ? new Gio.FileIcon({file}) : this.fallback);
     if (!local && !remote) return;
+    const file = local ? Gio.File.new_for_uri(uri) : null;
     void this.web.run(
       'artwork',
       async (cancel) => {
-        const bytes = remote ? new GLib.Bytes(await this.web.bytes(uri, cancel, {maxBytes})) : null;
-        const stream = bytes ? Gio.MemoryInputStream.new_from_bytes(bytes) : await localStream(file!, cancel);
-        const tint = stream ? await sample(stream, cancel) : fallbackTint;
+        const bytes = remote
+          ? new GLib.Bytes(await this.web.bytes(uri, cancel, {maxBytes, publicOnly: true}))
+          : await localBytes(file!, cancel);
+        if (!bytes) return {bytes: null, tint: fallbackTint};
+        const tint = await sample(Gio.MemoryInputStream.new_from_bytes(bytes), cancel);
         return {bytes, tint};
       },
       ({bytes, tint}) => {
@@ -89,7 +121,7 @@ export class Artwork {
         this.repaint();
       },
       () => {
-        // Unavailable art leaves the neutral surface and the themed icon.
+        // Unavailable or rejected art leaves the neutral surface and the themed icon.
       },
     );
   }

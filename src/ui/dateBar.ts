@@ -79,6 +79,9 @@ export class DateBar {
   private alive = true;
   private fullscreen = false;
   private onAlign?: () => void;
+  private paintKey = '';
+  private sizeKey = '';
+  private lastClockWidth = -1;
 
   constructor(
     private card: MediaCard,
@@ -276,7 +279,16 @@ export class DateBar {
     life.signal(host, host.connect('notify::hover', hover));
     life.signal(menu, menu.connect('open-state-changed', sync));
     const clock = date.label_actor!;
-    life.signal(clock, clock.connect('notify::text', sync));
+    life.signal(
+      clock,
+      clock.connect('notify::text', () => {
+        const w = Math.ceil(date.get_preferred_width(-1)[1]);
+        if (w !== this.lastClockWidth) {
+          this.lastClockWidth = w;
+          sync();
+        }
+      }),
+    );
     // Width also changes when GNOME adds its unread/DND indicator.
     life.signal(
       date,
@@ -510,12 +522,28 @@ export class DateBar {
     }
   }
 
+  setFocusText(time: string) {
+    if (this.time.text !== time) this.time.text = time;
+  }
+
   size(width: number, factor: number, duration: number, compact: boolean, radius: number) {
     this.shoulder = 8 * factor;
     this.drawerSpan = width;
     this.compact = compact;
     this.radius = radius * factor;
-    this.background.queue_repaint();
+    const nextPaint = [
+      Math.round(width),
+      factor,
+      Number(compact),
+      Math.round(radius),
+      this.appearance,
+      Number(this.frosted),
+      Number(this.fullscreen),
+    ].join('|');
+    if (nextPaint !== this.paintKey) {
+      this.paintKey = nextPaint;
+      this.background.queue_repaint();
+    }
     const available = Math.max(12, Math.floor(Main.layoutManager.panelBox.height / factor) - 6);
     this.card.small.icon_size = Math.min(20, available);
     for (const glyph of [this.utility, this.music, this.hudIcon]) glyph.icon_size = Math.min(16, available);
@@ -533,24 +561,31 @@ export class DateBar {
     if (this.right.style !== rightStyle) this.right.style = rightStyle;
     this.left.visible = this.right.visible = this.background.visible = true;
     const target = Math.ceil(width) + 2 * this.shoulder;
-    const timing = {
-      duration: this.active ? duration : 0,
-      mode: Clutter.AnimationMode.EASE_OUT_QUINT,
-      onComplete: () => this.onAlign?.(),
-    };
-    const monitor = Main.layoutManager.primaryMonitor;
-    if (this.fullscreen && monitor) {
-      this.host.height = Main.layoutManager.panelBox.height;
-      this.host.y = monitor.y;
-      this.host.ease({x: monitor.x + (monitor.width - target) / 2, width: target, ...timing});
-    } else {
-      this.host.ease({width: target, ...timing});
+    const nextSize = target + '|' + Number(this.fullscreen);
+    if (!this.active || nextSize !== this.sizeKey) {
+      this.sizeKey = nextSize;
+      const timing = {
+        duration: this.active ? duration : 0,
+        mode: Clutter.AnimationMode.EASE_OUT_QUINT,
+        onComplete: () => this.onAlign?.(),
+      };
+      const monitor = Main.layoutManager.primaryMonitor;
+      if (this.fullscreen && monitor) {
+        this.host.height = Main.layoutManager.panelBox.height;
+        this.host.y = monitor.y;
+        this.host.ease({x: monitor.x + (monitor.width - target) / 2, width: target, ...timing});
+      } else {
+        this.host.ease({width: target, ...timing});
+      }
     }
     this.active = true;
   }
 
   hide() {
     this.active = false;
+    this.paintKey = '';
+    this.sizeKey = '';
+    this.lastClockWidth = -1;
     this.stopLyricMarquee();
     this.calendar.hide();
     this.date.label_actor!.show();
@@ -562,6 +597,7 @@ export class DateBar {
       item.set_scale(1, 1);
     }
     this.host.width = -1;
+    this.host.remove_style_class_name('mirai-light');
     this.row.remove_style_class_name('mirai-bar-active');
     this.left.visible = this.right.visible = this.background.visible = false;
   }

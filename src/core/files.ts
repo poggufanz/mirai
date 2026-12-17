@@ -59,6 +59,12 @@ export function selectFiles(
   return next;
 }
 
+export type SurfaceTone = 'dark' | 'light' | 'sky-deep';
 export type ShelfData = {files: string[]; texts: string[]};
-export type ClipboardData = {history: string[]; enabled: boolean; surface?: string; light?: boolean};
+export type ClipboardData = {
+  history: string[];
+  enabled: boolean;
+  surface?: string;
+  tone?: SurfaceTone;
+};
 export type TrayMessage = ShelfData | {copy: string} | {remove: string} | {clear: true} | {close: true};

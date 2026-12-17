@@ -2,8 +2,8 @@ import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
 import Geoclue from 'gi://Geoclue?version=2.0';
-import {storeCredential, type Service} from '../core/accounts';
-import {calendarLink, modelUrl, Web, WebError} from '../core/web';
+import {credential, storeCredential, type Service} from '../core/accounts';
+import {calendarLink, messageFor, modelUrl, Web, WebError} from '../core/web';
 import type {Place} from '../core/prayer';
 
 export function control(title: string, clicked: () => void, icon?: string) {
@@ -24,7 +24,25 @@ export function linkAccount(service: Service, settings: Gio.Settings, web: Web) 
   });
   const field = new Adw.PasswordEntryRow({title: gemini ? 'Gemini API key' : 'Private iCal URL'});
   field.set_name('mirai-' + service + '-secret');
-  const status = new Adw.ActionRow({title: 'Stored credentials stay hidden'});
+  const status = new Adw.ActionRow({title: 'Checking GNOME Keyring…'});
+  const removeBtn = control('Remove', () => write(true), 'edit-delete-symbolic');
+  const saveBtn = control('Save', () => write(false));
+  removeBtn.sensitive = false;
+  let stored = false;
+  void web.run(
+    service + '-status',
+    (cancel) => credential(service, cancel),
+    (secret) => {
+      stored = !!secret;
+      removeBtn.sensitive = stored;
+      status.title = stored ? (gemini ? 'Connected to Gemini' : 'Calendar linked') : 'Not configured';
+    },
+    () => {
+      stored = false;
+      removeBtn.sensitive = false;
+      status.title = 'Unlock GNOME Keyring to check';
+    },
+  );
   const write = (remove: boolean) => {
     const value = remove ? '' : field.text.trim();
     if (!remove && (gemini ? !/^[a-zA-Z0-9_-]{10,256}$/.test(value) : !calendarLink(value))) {
@@ -33,7 +51,7 @@ export function linkAccount(service: Service, settings: Gio.Settings, web: Web) 
     }
     field.text = '';
     status.title = remove ? 'Removing…' : 'Saving…';
-    status.sensitive = false;
+    saveBtn.sensitive = removeBtn.sensitive = false;
     void web.run(
       service,
       async (cancel) => {
@@ -42,10 +60,10 @@ export function linkAccount(service: Service, settings: Gio.Settings, web: Web) 
         } catch {
           throw new WebError('Unlock GNOME Keyring and try again.');
         }
-        if (cancel.is_cancelled()) return '';
+        if (cancel.is_cancelled()) return {message: '', saved: stored};
         if (!gemini) settings.set_boolean('enable-calendar', !remove);
         settings.set_int('credential-revision', (settings.get_int('credential-revision') + 1) % 2147483647);
-        if (remove) return 'Removed from GNOME Keyring';
+        if (remove) return {message: 'Removed from GNOME Keyring', saved: false};
         if (gemini) {
           status.title = 'Saved. Checking with Google…';
           try {
@@ -57,24 +75,27 @@ export function linkAccount(service: Service, settings: Gio.Settings, web: Web) 
                 body: {contents: [{role: 'user', parts: [{text: 'Mirai'}]}]},
               });
             else await web.get(url, cancel, {key: value});
-          } catch {
-            return 'Saved. Could not verify the key and model with Google.';
+          } catch (error) {
+            return {message: 'Saved, but check failed: ' + messageFor(error), saved: true};
           }
         }
-        return gemini ? 'Connected to Gemini' : 'Calendar linked';
+        return {message: gemini ? 'Connected to Gemini' : 'Calendar linked', saved: true};
+      },
+      ({message, saved}) => {
+        stored = saved;
+        status.title = message;
+        saveBtn.sensitive = true;
+        removeBtn.sensitive = stored;
       },
       (message) => {
         status.title = message;
-        status.sensitive = true;
-      },
-      (message) => {
-        status.title = message;
-        status.sensitive = true;
+        saveBtn.sensitive = true;
+        removeBtn.sensitive = stored;
       },
     );
   };
-  status.add_suffix(control('Remove', () => write(true), 'edit-delete-symbolic'));
-  status.add_suffix(control('Save', () => write(false)));
+  status.add_suffix(removeBtn);
+  status.add_suffix(saveBtn);
   group.add(field);
   group.add(status);
   return group;

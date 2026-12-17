@@ -1,12 +1,24 @@
 import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
 import Gtk from 'gi://Gtk';
+import {parseDate} from '../core/agenda';
 import {activities, allPages, pages, widgetIds, widgets} from '../core/pages';
 import {cities, methods, type Place} from '../core/prayer';
 import {Web} from '../core/web';
 import {checkRelease} from '../core/process';
 import {installedVersion, releasesUrl} from '../core/releases';
 import {control, linkAccount, locationRow} from './services';
+
+function validZone(value: string) {
+  if (!value) return true;
+  try {
+    Intl.DateTimeFormat(undefined, {timeZone: value});
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) {
   const unbind: (() => void)[] = [];
@@ -52,6 +64,37 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   }
   function text(g: Adw.PreferencesGroup, key: string, title: string) {
     bind(key, new Adw.EntryRow({title}), 'text', g);
+  }
+  function validatedText(
+    g: Adw.PreferencesGroup,
+    key: string,
+    title: string,
+    validate: (value: string) => string | null,
+  ) {
+    const row = new Adw.EntryRow({
+      title,
+      text: settings.get_string(key),
+      show_apply_button: true,
+    });
+    row.set_name('mirai-' + key);
+    const id = settings.connect('changed', (_s, changed) => {
+      if (changed !== key) return;
+      const next = settings.get_string(key);
+      if (row.text !== next) row.text = next;
+    });
+    unbind.push(() => settings.disconnect(id));
+    row.connect('apply', () => {
+      const value = row.text.trim();
+      const problem = validate(value);
+      if (problem) {
+        row.title = title + ' · ' + problem;
+        return;
+      }
+      row.title = title;
+      settings.set_string(key, value);
+    });
+    g.add(row);
+    return row;
   }
   function select(
     g: Adw.PreferencesGroup,
@@ -243,10 +286,16 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   };
   choose('widget-left', 'widget-right', 'Left card');
   choose('widget-right', 'widget-left', 'Right card');
-  text(pair, 'world-zone-one', 'First time zone');
-  text(pair, 'world-zone-two', 'Second time zone');
+  validatedText(pair, 'world-zone-one', 'First time zone', (v) =>
+    validZone(v) ? null : 'Invalid IANA time zone',
+  );
+  validatedText(pair, 'world-zone-two', 'Second time zone', (v) =>
+    validZone(v) ? null : 'Invalid IANA time zone',
+  );
   text(pair, 'countdown-name', 'Countdown name');
-  text(pair, 'countdown-date', 'Date (YYYY-MM-DD, blank for New Year)');
+  validatedText(pair, 'countdown-date', 'Date (YYYY-MM-DD, blank for New Year)', (v) =>
+    !v || parseDate(v) ? null : 'Use YYYY-MM-DD',
+  );
 
   const place = page('Location', 'find-location-symbolic');
   const city = group(
@@ -279,7 +328,9 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   text(city, 'city', 'Location name');
   spin(city, 'latitude', 'Latitude', -89.9, 89.9, 0.01);
   spin(city, 'longitude', 'Longitude', -180, 180, 0.01);
-  text(city, 'city-zone', 'Time zone');
+  validatedText(city, 'city-zone', 'Time zone', (v) =>
+    validZone(v) ? null : 'Invalid IANA time zone',
+  );
   const times = group(
     place,
     'Prayer times',
@@ -308,28 +359,74 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   const shortcuts = group(
     services,
     'Shortcuts',
-    'Enter a GTK accelerator such as &lt;Control&gt;&lt;Alt&gt;space. Clear a field and apply to unbind it.',
+    'Click Set to record a key combination. Press Backspace to clear or Escape to cancel.',
   );
   for (const [key, name] of [
     ['mirai-ask', 'Ask Mirai'],
     ['mirai-ocr', 'Smart OCR'],
   ]) {
-    const input = new Adw.EntryRow({
-      title: name,
-      text: settings.get_strv(key)[0] ?? '',
-      show_apply_button: true,
+    const row = new Adw.ActionRow({title: name});
+    const cap = new Gtk.ShortcutLabel({
+      accelerator: settings.get_strv(key)[0] ?? '',
+      disabled_text: 'Not set',
+      valign: Gtk.Align.CENTER,
     });
-    input.connect('apply', () => {
-      const value = input.text.trim();
-      const [ok, sym, mods] = Gtk.accelerator_parse(value);
-      if (value && (!ok || !mods || !Gtk.accelerator_valid(sym, mods))) {
-        input.title = name + ' · Invalid shortcut';
-        return;
-      }
-      settings.set_strv(key, value ? [Gtk.accelerator_name(sym, mods!)] : []);
-      input.title = name;
+    const clearBtn = control(
+      'Clear shortcut',
+      () => {
+        settings.set_strv(key, []);
+        cap.accelerator = '';
+        clearBtn.sensitive = false;
+      },
+      'edit-clear-symbolic',
+    );
+    clearBtn.sensitive = !!cap.accelerator;
+    const setBtn = control('Set', () => {
+      const dialog = new Gtk.Window({
+        title: name + ' shortcut',
+        transient_for: window,
+        modal: true,
+        resizable: false,
+        default_width: 340,
+      });
+      const prompt = new Gtk.Label({
+        label: 'Press a key combination…\nBackspace clears · Escape cancels',
+        justify: Gtk.Justification.CENTER,
+        margin_top: 24,
+        margin_bottom: 24,
+        margin_start: 20,
+        margin_end: 20,
+      });
+      dialog.set_child(prompt);
+      const keys = new Gtk.EventControllerKey();
+      keys.connect('key-pressed', (_c, keyval, _code, state) => {
+        if (keyval === Gdk.KEY_Escape) {
+          dialog.close();
+          return true;
+        }
+        if (keyval === Gdk.KEY_BackSpace) {
+          settings.set_strv(key, []);
+          cap.accelerator = '';
+          clearBtn.sensitive = false;
+          dialog.close();
+          return true;
+        }
+        const mods = state & Gtk.accelerator_get_default_mod_mask();
+        if (!mods || !Gtk.accelerator_valid(keyval, mods)) return true;
+        const accel = Gtk.accelerator_name(keyval, mods);
+        settings.set_strv(key, [accel]);
+        cap.accelerator = accel;
+        clearBtn.sensitive = true;
+        dialog.close();
+        return true;
+      });
+      dialog.add_controller(keys);
+      dialog.present();
     });
-    shortcuts.add(input);
+    row.add_suffix(cap);
+    row.add_suffix(setBtn);
+    row.add_suffix(clearBtn);
+    shortcuts.add(row);
   }
   toggle(
     shortcuts,
@@ -337,10 +434,14 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Offline text recognition',
     'Copies text from a selected region using Tesseract. The default shortcut leaves Ubuntu Terminal available.',
   );
-  text(shortcuts, 'ocr-language', 'Installed Tesseract languages (e.g. eng+ind)');
+  validatedText(shortcuts, 'ocr-language', 'Installed Tesseract languages (e.g. eng+ind)', (v) =>
+    /^[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+){0,5}$/.test(v) ? null : 'Use language codes like eng+ind',
+  );
   const ai = linkAccount('gemini', settings, web);
   select(ai, 'gemini-provider', 'Service', ['studio', 'vertex'], ['Google AI Studio', 'Vertex AI Express']);
-  text(ai, 'gemini-model', 'Gemini model');
+  validatedText(ai, 'gemini-model', 'Gemini model', (v) =>
+    /^gemini-[a-zA-Z0-9._-]{1,100}$/.test(v) ? null : 'Invalid Gemini model name',
+  );
   text(ai, 'translate-to', 'Translate into');
   services.add(ai);
   services.add(linkAccount('calendar', settings, web));

@@ -7,10 +7,10 @@ import {TrayChannel} from '../core/channel';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 import {Lifetime} from '../core/lifetime';
-import {mergeFiles, validText, type TrayMessage} from '../core/files';
+import {mergeFiles, validText, type SurfaceTone, type TrayMessage} from '../core/files';
 import {fallbackTint, paint} from '../core/surface';
 import {ClipboardHistory} from '../core/clipboard';
-import {listButton, icon, label, copy, iconButton, row, scrollable, space, stack} from './widgets';
+import {action, listButton, icon, label, copy, iconButton, row, scrollable, space, stack} from './widgets';
 
 export class QuickShelf {
   readonly actor = new St.BoxLayout({...column, style_class: 'mirai-shelf-content'});
@@ -23,7 +23,7 @@ export class QuickShelf {
   private texts: string[] = [];
   private surface = paint(fallbackTint, false, 'sky-solid').bottom;
   private glass = false;
-  private light = true;
+  private tone: SurfaceTone = 'light';
   private frost?: St.Widget;
   private backdrop?: St.Widget;
   private revealed = false;
@@ -41,6 +41,8 @@ export class QuickShelf {
   private ocrHelp = label('Select an area of the screen to copy its text.', 'mirai-muted', true);
   private preview = stack();
   private result = label('', 'mirai-answer', true);
+  private ocrNotice = stack('mirai-card');
+  private ocrNoticeText = label('', 'mirai-error', true);
   private rect = {x: 0, y: 0, width: 0};
   private visible = false;
 
@@ -80,13 +82,31 @@ export class QuickShelf {
     this.preview.add_child(frame);
     this.preview.hide();
     this.actor.add_child(this.preview);
+    this.ocrNoticeText.x_expand = true;
+    this.ocrNotice.add_child(
+      row(
+        this.ocrNoticeText,
+        action('Retry OCR', ocr, 'mirai-chip'),
+        iconButton('Dismiss OCR error', 'window-close-symbolic', () => this.ocrError('')),
+      ),
+    );
+    this.ocrNotice.hide();
+    this.actor.add_child(this.ocrNotice);
     this.configure();
   }
 
   recognized(text: string) {
     if (!this.ocrButton.visible) return;
+    if (text) this.ocrNotice.hide();
     this.result.text = text;
     this.preview.visible = !!text;
+    if (this.visible) this.resize();
+  }
+
+  ocrError(message: string) {
+    if (!this.ocrButton.visible) return;
+    this.ocrNoticeText.text = message;
+    this.ocrNotice.visible = !!message;
     if (this.visible) this.resize();
   }
 
@@ -97,6 +117,8 @@ export class QuickShelf {
     if (!this.ocrButton.visible) {
       this.result.text = '';
       this.preview.hide();
+      this.ocrNoticeText.text = '';
+      this.ocrNotice.hide();
     }
     this.history.configure(
       this.fileRow.visible && this.settings.get_boolean('enable-clipboard'),
@@ -110,11 +132,11 @@ export class QuickShelf {
     } else this.updateTray();
   }
 
-  setSurface(color: string, glass: boolean, light = false) {
+  setSurface(color: string, glass: boolean, tone: SurfaceTone = 'dark') {
     this.glass = glass;
-    const changed = this.surface !== color || this.light !== light;
-    this.light = light;
-    if (this.frost) setFrost(this.frost, glass, false, light);
+    const changed = this.surface !== color || this.tone !== tone;
+    this.tone = tone;
+    if (this.frost) setFrost(this.frost, glass, false, tone === 'light');
     if (!changed) return;
     this.surface = color;
     this.updateTray();
@@ -141,7 +163,7 @@ export class QuickShelf {
     );
     actor.bind_property('visible', backdrop, 'visible', GObject.BindingFlags.SYNC_CREATE);
     global.window_group.insert_child_below(backdrop, actor);
-    setFrost(layer, this.glass, false, this.light);
+    setFrost(layer, this.glass, false, this.tone === 'light');
     tray.own(() => {
       this.frost = undefined;
       this.backdrop = undefined;
@@ -162,7 +184,7 @@ export class QuickShelf {
   private updateTray() {
     this.channel?.send({
       surface: this.surface,
-      light: this.light,
+      tone: this.tone,
       files: this.files,
       texts: this.texts,
       enabled: this.history.enabled,

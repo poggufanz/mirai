@@ -28,6 +28,7 @@ type Player = {
   stamp: number;
   rate: number;
   revision: number;
+  failures: number;
 };
 
 export class MprisController {
@@ -38,6 +39,20 @@ export class MprisController {
   private active?: Player;
   private order = 0;
   private choice?: string;
+  private tracking = false;
+
+  setTracking(active: boolean) {
+    if (this.tracking === active) return;
+    this.tracking = active;
+    if (!active) {
+      this.scope.cancel('clock');
+      return;
+    }
+    if (this.active?.playing) {
+      this.publish();
+      void this.refresh(this.active);
+    }
+  }
 
   get count() {
     return [...this.players.values()].filter((player) => player.data).length;
@@ -112,6 +127,7 @@ export class MprisController {
       stamp: 0,
       rate: 1,
       revision: 0,
+      failures: 0,
     };
     this.players.set(name, player);
     for (const [type, signal] of [
@@ -125,7 +141,10 @@ export class MprisController {
         path,
         type === props ? iface : null,
         Gio.DBusSignalFlags.NONE,
-        () => player.scope.after('sync', 35, () => void this.refresh(player)),
+        () => {
+          player.failures = 0;
+          player.scope.after('sync', 35, () => void this.refresh(player));
+        },
       );
       player.scope.own(() => this.bus.signal_unsubscribe(id));
     }
@@ -160,6 +179,7 @@ export class MprisController {
       player.playing = playing;
       player.stamp = now();
       player.rate = Number(p.Rate ?? 1);
+      player.failures = 0;
       player.data =
         p.PlaybackStatus === 'Stopped'
           ? undefined
@@ -174,8 +194,10 @@ export class MprisController {
             };
     } catch {
       // A player can exit while replying or export the interface after acquiring its name.
-      if (!player.scope.closed && revision === player.revision)
-        player.scope.after('sync', 5000, () => void this.refresh(player));
+      if (!player.scope.closed && revision === player.revision && player.failures < 5) {
+        const delay = Math.min(30000, 1500 * 2 ** player.failures++);
+        player.scope.after('sync', delay, () => void this.refresh(player));
+      }
       return;
     }
     this.publish();
@@ -194,7 +216,7 @@ export class MprisController {
         : selectPlayer([...this.players.values()].filter((player) => player.data)));
     this.changed(p?.data ? {...p.data, position: this.position(p)} : undefined);
     this.scope.cancel('clock');
-    if (p?.playing)
+    if (this.tracking && p?.playing)
       this.scope.after('clock', 500, () => {
         if (now() - p.stamp >= 12) void this.refresh(p);
         else this.publish();

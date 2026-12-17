@@ -55,7 +55,7 @@ export class Dashboard {
 
   constructor(
     private planner: Planner,
-    private services: Pick<Services, 'weather' | 'weatherStatus'>,
+    private services: Pick<Services, 'weather' | 'weatherStatus' | 'retryWeather'>,
     private pomodoro: Focus,
     private open: (id: Activity, date?: string) => void,
     private power: () => Power | undefined,
@@ -77,6 +77,13 @@ export class Dashboard {
 
   get expanded() {
     return this.section === 'prayer';
+  }
+
+  escape() {
+    if (!this.editing) return false;
+    this.focus();
+    this.show('today');
+    return true;
   }
 
   show(section?: HubSection) {
@@ -262,7 +269,11 @@ export class Dashboard {
     content.add_child(label(tile.sub, 'mirai-label', true));
     if (tile.more) content.add_child(label(tile.more, 'mirai-muted', true));
     view.add_child(content);
-    view.add_child(row(space(), action('Widget settings', this.preferences, 'mirai-chip')));
+    const footer = row(space());
+    if (id === 'weather' && this.services.weatherStatus)
+      footer.add_child(action('Retry', () => this.services.retryWeather(), 'mirai-chip'));
+    footer.add_child(action('Widget settings', this.preferences, 'mirai-chip'));
+    view.add_child(footer);
   }
 
   private widgets(now: Date) {
