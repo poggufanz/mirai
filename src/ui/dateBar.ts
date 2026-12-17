@@ -259,6 +259,7 @@ export class DateBar {
     clockBox.insert_child_above(this.calendar, date.label_actor!);
     slot.set_child(null);
     this.row.insert_child_at_index(date, 1);
+    date.add_style_class_name('mirai-clock-slot');
     date.x_expand = false;
     slot.set_child(host);
     life.own(() => {
@@ -267,6 +268,7 @@ export class DateBar {
       date.label_actor!.visible = originalClock;
       this.calendar.destroy();
       host.remove_all_transitions();
+      date.remove_style_class_name('mirai-clock-slot');
       this.row.remove_child(date);
       date.x_expand = expand;
       slot.set_child(date);

@@ -39,10 +39,18 @@
   margin: 2px 3px;
   border-radius: 7px;
 }
-#mirai-date-bar .mirai-side:hover,
+#mirai-date-bar .mirai-side:hover {
+  color: #fff;
+  background-color: transparent;
+}
 #mirai-date-bar .mirai-side:focus {
   color: #fff;
   background-color: rgba(195, 211, 255, 0.12);
+}
+#mirai-date-bar .mirai-clock-slot:hover,
+#mirai-date-bar .mirai-clock-slot:active {
+  background-color: transparent;
+  box-shadow: none;
 }
 #mirai-date-bar .mirai-clock {
   font-size: 12px;
@@ -546,7 +554,10 @@
 #mirai-date-bar.mirai-light .mirai-side {
   color: #133c75;
 }
-#mirai-date-bar.mirai-light .mirai-side:hover,
+#mirai-date-bar.mirai-light .mirai-side:hover {
+  color: #08182e;
+  background-color: transparent;
+}
 #mirai-date-bar.mirai-light .mirai-side:focus {
   color: #08182e;
   background-color: rgba(15, 62, 128, 0.12);
