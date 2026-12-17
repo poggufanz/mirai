@@ -61,6 +61,18 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
       adjustment: new Gtk.Adjustment({lower, upper, step_increment: step, page_increment: step * 4}),
     });
     bind(key, row, 'value', g);
+    return row;
+  }
+  function couple(masterKey: string, rows: Gtk.Widget[]) {
+    const sync = () => {
+      const enabled = settings.get_boolean(masterKey);
+      for (const item of rows) item.sensitive = enabled;
+    };
+    sync();
+    const id = settings.connect('changed', (_s, changed) => {
+      if (changed === masterKey) sync();
+    });
+    unbind.push(() => settings.disconnect(id));
   }
   function text(g: Adw.PreferencesGroup, key: string, title: string) {
     bind(key, new Adw.EntryRow({title}), 'text', g);
@@ -146,7 +158,8 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   spin(appearance, 'animation-speed', 'Animation speed', 0.5, 2, 0.1);
   const behavior = group(main, 'Behavior');
   toggle(behavior, 'hover-expand', 'Open on hover');
-  spin(behavior, 'hover-delay', 'Hover delay (ms)', 100, 1500, 20);
+  const hoverDelay = spin(behavior, 'hover-delay', 'Hover delay (ms)', 100, 1500, 20);
+  couple('hover-expand', [hoverDelay]);
   toggle(behavior, 'hide-fullscreen', 'Hide in fullscreen', 'Hide when any display is fullscreen');
   toggle(
     behavior,
@@ -156,6 +169,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   );
   const hud = group(main, 'System indicators', 'Critical and actionable notifications stay in GNOME.');
   toggle(hud, 'enable-hud', 'Show live system updates');
+  const hudRows: Gtk.Widget[] = [];
   for (const [id, label] of [
     ['volume', 'Volume'],
     ['brightness', 'Brightness'],
@@ -163,8 +177,9 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ['keyboard', 'Caps Lock and input language'],
     ['banners', 'Simple notification banners'],
   ])
-    toggle(hud, 'notify-' + id, label);
-  spin(hud, 'hud-duration', 'Indicator duration (ms)', 600, 8000, 100);
+    hudRows.push(toggle(hud, 'notify-' + id, label));
+  hudRows.push(spin(hud, 'hud-duration', 'Indicator duration (ms)', 600, 8000, 100));
+  couple('enable-hud', hudRows);
   const releases = group(
     main,
     'Mirai ' + installedVersion,
@@ -217,58 +232,67 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   );
   for (const {module, name} of Object.values(activities)) toggle(modules, 'enable-' + module, name);
   const media = group(navigation, 'Media and shelf');
-  select(
+  const mediaArt = select(
     media,
     'media-art',
     'Media artwork',
     ['album', 'planet', 'sky', 'space', 'aurora', 'sunset', 'sakura'],
     ['Album artwork', 'Planet', 'Sky', 'Outer space', 'Aurora', 'Sunset', 'Sakura'],
   );
-  toggle(
+  const visualizer = toggle(
     media,
     'enable-visualizer',
     'Audio-reactive visualizer',
     'React to desktop audio output using PipeWire and GStreamer.',
   );
-  toggle(
+  const lyricsToggle = toggle(
     media,
     'enable-lyrics',
     'Synced lyrics',
     'Send the song title, artist and duration to LRCLIB for matching.',
   );
-  toggle(media, 'compact-lyrics', 'Show the current line in the top bar');
-  toggle(
+  const compactLyrics = toggle(media, 'compact-lyrics', 'Show the current line in the top bar');
+  const splitLyrics = toggle(
     media,
     'split-lyrics',
     'Side-by-side lyrics player',
     'Place playback controls on the left and larger synced lyrics on the right.',
   );
-  toggle(
+  const clipboardToggle = toggle(
     media,
     'enable-clipboard',
     'Clipboard history',
     'Saves copied text in memory until disabled or signed out. Sensitive text may be included.',
   );
-  spin(media, 'history-size', 'Recent texts', 5, 100, 5);
+  const historySize = spin(media, 'history-size', 'Recent texts', 5, 100, 5);
+  couple('enable-media', [mediaArt, visualizer, lyricsToggle]);
+  couple('enable-lyrics', [compactLyrics, splitLyrics]);
+  couple('enable-shelf', [clipboardToggle, historySize]);
 
   const daily = page('Daily', 'alarm-symbolic');
   const focus = group(daily, 'Pomodoro', 'Changing a duration or round length resets the current round.');
-  spin(focus, 'focus-minutes', 'Focus (min)', 1, 120);
-  spin(focus, 'break-minutes', 'Short break (min)', 1, 60);
-  spin(focus, 'long-break-minutes', 'Long break (min)', 1, 90);
-  spin(focus, 'round-length', 'Sessions per round', 1, 12);
-  toggle(focus, 'auto-start-break', 'Start breaks automatically');
-  toggle(focus, 'auto-start-focus', 'Start the next focus session automatically');
+  couple('enable-timer', [
+    spin(focus, 'focus-minutes', 'Focus (min)', 1, 120),
+    spin(focus, 'break-minutes', 'Short break (min)', 1, 60),
+    spin(focus, 'long-break-minutes', 'Long break (min)', 1, 90),
+    spin(focus, 'round-length', 'Sessions per round', 1, 12),
+    toggle(focus, 'auto-start-break', 'Start breaks automatically'),
+    toggle(focus, 'auto-start-focus', 'Start the next focus session automatically'),
+  ]);
   const water = group(daily, 'Water');
-  spin(water, 'water-goal', 'Daily goal (ml)', 250, 6000, 50);
-  spin(water, 'glass-size', 'One drink (ml)', 50, 1000, 50);
-  toggle(water, 'water-reminders', 'Water reminders');
-  spin(water, 'water-interval', 'Reminder interval (min)', 10, 240, 5);
+  couple('enable-water', [
+    spin(water, 'water-goal', 'Daily goal (ml)', 250, 6000, 50),
+    spin(water, 'glass-size', 'One drink (ml)', 50, 1000, 50),
+    toggle(water, 'water-reminders', 'Water reminders'),
+    spin(water, 'water-interval', 'Reminder interval (min)', 10, 240, 5),
+  ]);
   const calendar = group(daily, 'Tasks');
-  toggle(calendar, 'task-reminders', 'Remind me at the start and end of tasks');
-  toggle(calendar, 'manual-order', 'Manual task order');
-  toggle(calendar, 'enable-calendar', 'Read Google Calendar', 'Add your secret iCal address under Services.');
-  spin(calendar, 'calendar-lead', 'Before events (min)', 0, 120, 5);
+  couple('enable-tasks', [
+    toggle(calendar, 'task-reminders', 'Remind me at the start and end of tasks'),
+    toggle(calendar, 'manual-order', 'Manual task order'),
+    toggle(calendar, 'enable-calendar', 'Read Google Calendar', 'Add your secret iCal address under Services.'),
+    spin(calendar, 'calendar-lead', 'Before events (min)', 0, 120, 5),
+  ]);
   const pair = group(
     daily,
     'Widgets',
@@ -342,17 +366,19 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Prayer times',
     'Automatic selection uses the city’s time zone. Check times against your local mosque.',
   );
-  select(
-    times,
-    'prayer-method',
-    'Calculation method',
-    methods,
-    methods.map((name) => (name === 'auto' ? 'Automatic' : name.replace(/([a-z])([A-Z])/g, '$1 $2'))),
-  );
-  toggle(times, 'hanafi', 'Hanafi Asr');
-  toggle(times, 'prayer-reminders', 'Prayer reminders');
-  spin(times, 'prayer-lead', 'Advance reminder (min)', 0, 60);
-  toggle(times, 'prayer-pause', 'Pause music at prayer time');
+  couple('enable-prayer', [
+    select(
+      times,
+      'prayer-method',
+      'Calculation method',
+      methods,
+      methods.map((name) => (name === 'auto' ? 'Automatic' : name.replace(/([a-z])([A-Z])/g, '$1 $2'))),
+    ),
+    toggle(times, 'hanafi', 'Hanafi Asr'),
+    toggle(times, 'prayer-reminders', 'Prayer reminders'),
+    spin(times, 'prayer-lead', 'Advance reminder (min)', 0, 60),
+    toggle(times, 'prayer-pause', 'Pause music at prayer time'),
+  ]);
   const weather = group(place, 'Weather');
   toggle(
     weather,
@@ -440,9 +466,10 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Offline text recognition',
     'Copies text from a selected region using Tesseract. The default shortcut leaves Ubuntu Terminal available.',
   );
-  validatedText(shortcuts, 'ocr-language', 'Installed Tesseract languages (e.g. eng+ind)', (v) =>
+  const ocrLang = validatedText(shortcuts, 'ocr-language', 'Installed Tesseract languages (e.g. eng+ind)', (v) =>
     /^[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+){0,5}$/.test(v) ? null : 'Use language codes like eng+ind',
   );
+  couple('enable-ocr', [ocrLang]);
   const ai = linkAccount('gemini', settings, web);
   select(ai, 'gemini-provider', 'Service', ['studio', 'vertex'], ['Google AI Studio', 'Vertex AI Express']);
   validatedText(ai, 'gemini-model', 'Gemini model', (v) =>

@@ -4,12 +4,20 @@ import Soup from 'gi://Soup?version=3.0';
 import {credential} from './accounts';
 import {isPublicIp, publicHttpsHost} from './url';
 
+export type HttpCache = {
+  etag?: string;
+  lastModified?: string;
+  expires?: number;
+  notModified?: boolean;
+};
+
 export type RequestOptions = {
   key?: string;
   body?: unknown;
   event?: (json: unknown) => void;
   maxBytes?: number;
   publicOnly?: boolean;
+  cache?: HttpCache;
 };
 
 export class WebError extends Error {}
@@ -103,7 +111,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.4 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.5 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private running = new Map<string, Gio.Cancellable>();
   private closed = false;
@@ -159,6 +167,12 @@ export class Web {
     const msg = Soup.Message.new(options.body ? 'POST' : 'GET', url);
     if (!msg) throw new WebError('Invalid address.');
     msg.add_flags(Soup.MessageFlags.NO_REDIRECT);
+    if (options.cache) {
+      options.cache.notModified = false;
+      const reqHeaders = msg.get_request_headers();
+      if (options.cache.etag) reqHeaders.append('If-None-Match', options.cache.etag);
+      if (options.cache.lastModified) reqHeaders.append('If-Modified-Since', options.cache.lastModified);
+    }
     if (options.key) {
       if (
         (!url.startsWith(studio) && !url.startsWith(vertex)) ||
@@ -182,10 +196,24 @@ export class Web {
       });
     });
     try {
+      const headers = msg.get_response_headers();
+      if (options.cache) {
+        const etag = headers.get_one('ETag');
+        const lastModified = headers.get_one('Last-Modified');
+        const rawExpires = headers.get_one('Expires');
+        const parsedExpires = rawExpires ? Date.parse(rawExpires) : NaN;
+        if (etag) options.cache.etag = etag;
+        if (lastModified) options.cache.lastModified = lastModified;
+        if (Number.isFinite(parsedExpires)) options.cache.expires = parsedExpires;
+        if (msg.status_code === 304) {
+          options.cache.notModified = true;
+          return new Uint8Array();
+        }
+      }
       if (msg.status_code !== 200) throw new WebError(networkStatus(msg.status_code));
       const max = options.maxBytes ?? 1024 * 1024;
       const tooLarge = () => new WebError('The response was too large.');
-      if (msg.get_response_headers().get_content_length() > max) throw tooLarge();
+      if (headers.get_content_length() > max) throw tooLarge();
       let length = 0;
       if (options.event) {
         await readEvents(input, cancel, options.event, max);

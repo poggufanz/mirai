@@ -498,6 +498,41 @@ test('calendar parses local dates, IANA time zones and recurring exceptions with
   assert.ok(events[2].allDay && onDay(events[2], new Date(2026, 11, 23)));
   assert.equal(onDay(events[2], new Date(2026, 11, 24)), false);
   assert.throws(() => parseCalendar('not an iCal feed', 0, Infinity));
+  // Expired multi-year recurrences and noisy recurring invites must not starve later events.
+  const noisy = ['BEGIN:VCALENDAR', 'VERSION:2.0'];
+  for (let i = 0; i < 30; i++) {
+    noisy.push(
+      'BEGIN:VEVENT',
+      'UID:expired-' + i,
+      'DTSTART:20150101T090000Z',
+      'DTEND:20150101T100000Z',
+      'RRULE:FREQ=DAILY;UNTIL=20240101T000000Z',
+      'SUMMARY:Expired ' + i,
+      'END:VEVENT',
+    );
+  }
+  noisy.push(
+    'BEGIN:VEVENT',
+    'UID:flood',
+    'DTSTART:20200101T010000Z',
+    'DTEND:20200101T013000Z',
+    'RRULE:FREQ=DAILY',
+    'SUMMARY:Flood',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:real',
+    'DTSTART:20261220T090000Z',
+    'DTEND:20261220T100000Z',
+    'SUMMARY:Important meeting',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  );
+  const parsed = parseCalendar(noisy.join('\r\n'), Date.UTC(2026, 11, 15), Date.UTC(2027, 11, 15));
+  assert.ok(
+    parsed.some((e) => e.title === 'Important meeting'),
+    'Legitimate event was starved by earlier recurring series',
+  );
 });
 
 test('events ending at midnight stay on the preceding day and zero-length events are visible', () => {

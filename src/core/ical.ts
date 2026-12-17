@@ -4,14 +4,13 @@ import type {CalendarEvent} from './agenda';
 type Event = InstanceType<typeof ICAL.Event>;
 type Time = InstanceType<typeof ICAL.Time>;
 
-// ICAL honours VTIMEZONE definitions. Some feeds only specify an IANA TZID.
-function instant(time: Time, event: Event) {
-  if (time.isDate) return new Date(time.year, time.month - 1, time.day).getTime();
-  if (time.zone !== ICAL.Timezone.localTimezone) return time.toUnixTime() * 1000;
-  const zone = event.component.getFirstProperty('dtstart')?.getParameter('tzid');
-  if (typeof zone !== 'string') return time.toJSDate().getTime();
+const dayMs = 86400000;
+const formatCache = new Map<string, Intl.DateTimeFormat | null>();
+
+function zoneFormatter(zone: string) {
+  if (formatCache.has(zone)) return formatCache.get(zone)!;
   try {
-    const format = new Intl.DateTimeFormat('en-GB', {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
       timeZone: zone,
       year: 'numeric',
       month: 'numeric',
@@ -21,21 +20,79 @@ function instant(time: Time, event: Event) {
       second: 'numeric',
       hourCycle: 'h23',
     });
-    const target = Date.UTC(time.year, time.month - 1, time.day, time.hour, time.minute, time.second);
-    let at = target;
-    for (let i = 0; i < 3; i++) {
-      const parts: Record<string, number> = {};
-      for (const {type, value} of format.formatToParts(new Date(at)))
-        if (type !== 'literal') parts[type] = Number(value);
-      const delta =
-        target - Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
-      at += delta;
-      if (!delta) break;
-    }
-    return at;
+    formatCache.set(zone, fmt);
+    return fmt;
   } catch {
-    return time.toJSDate().getTime();
+    formatCache.set(zone, null);
+    return null;
   }
+}
+
+function roughMs(time: Time) {
+  return Date.UTC(
+    time.year,
+    time.month - 1,
+    time.day,
+    time.isDate ? 0 : time.hour,
+    time.isDate ? 0 : time.minute,
+    time.isDate ? 0 : time.second,
+  );
+}
+
+// ICAL honours VTIMEZONE definitions. Some feeds only specify an IANA TZID.
+function instant(time: Time, event: Event) {
+  if (time.isDate) return new Date(time.year, time.month - 1, time.day).getTime();
+  if (time.zone !== ICAL.Timezone.localTimezone) return time.toUnixTime() * 1000;
+  const zone = event.component.getFirstProperty('dtstart')?.getParameter('tzid');
+  if (typeof zone !== 'string') return time.toJSDate().getTime();
+  const format = zoneFormatter(zone);
+  if (!format) return time.toJSDate().getTime();
+  const target = Date.UTC(time.year, time.month - 1, time.day, time.hour, time.minute, time.second);
+  let at = target;
+  for (let i = 0; i < 3; i++) {
+    const parts: Record<string, number> = {};
+    for (const {type, value} of format.formatToParts(new Date(at)))
+      if (type !== 'literal') parts[type] = Number(value);
+    const delta =
+      target - Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+    at += delta;
+    if (!delta) break;
+  }
+  return at;
+}
+
+function fastForwardStart(event: Event, from: number): Time | undefined {
+  const rrule = event.component.getFirstPropertyValue('rrule') as
+    | {
+        freq?: string;
+        interval?: number;
+        count?: number | null;
+        until?: Time | null;
+        parts?: Record<string, unknown>;
+      }
+    | null
+    | undefined;
+  if (!rrule || rrule.count) return undefined;
+  if (rrule.parts && Object.keys(rrule.parts).length > 0) return undefined;
+  if (event.component.getFirstProperty('rdate')) return undefined;
+  const freq = rrule.freq;
+  if (freq !== 'DAILY' && freq !== 'WEEKLY') return undefined;
+  const stepDays = (rrule.interval || 1) * (freq === 'WEEKLY' ? 7 : 1);
+  const startMs = roughMs(event.startDate);
+  const targetMs = from - 32 * dayMs;
+  if (startMs >= targetMs) return undefined;
+  const steps = Math.floor((targetMs - startMs) / (stepDays * dayMs));
+  if (steps <= 0) return undefined;
+  const jumped = event.startDate.clone();
+  jumped.adjust(steps * stepDays, 0, 0, 0);
+  return jumped;
+}
+
+function isExpiredSeries(event: Event, from: number, hasExceptions: boolean) {
+  if (hasExceptions || event.component.getFirstProperty('rdate')) return false;
+  const rrule = event.component.getFirstPropertyValue('rrule') as {until?: Time | null} | null | undefined;
+  if (!rrule?.until) return false;
+  return roughMs(rrule.until) < from - 32 * dayMs;
 }
 
 export function parseCalendar(raw: string, from: number, until: number) {
@@ -52,34 +109,51 @@ export function parseCalendar(raw: string, from: number, until: number) {
     }
   const cancelled = (e: Event) => e.component.getFirstPropertyValue('status') === 'CANCELLED';
   const add = (event: Event, startDate: Time, endDate: Time) => {
-    if (cancelled(event)) return;
+    if (cancelled(event)) return false;
     const start = instant(startDate, event);
     const end = Math.max(start, instant(endDate, event));
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= from && start < until)
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= from && start < until) {
       results.push({
         title: (event.summary || 'Calendar event').slice(0, 320),
         start,
         end,
         allDay: startDate.isDate,
       });
+      return true;
+    }
+    return false;
   };
-  let limit = 60000;
+  const maxTotalResults = 4000;
+  const maxPerEventResults = 250;
+  const maxPerEventIterations = 3000;
   for (const event of events) {
-    if (results.length >= 2000 || limit <= 0) break;
+    if (results.length >= maxTotalResults) break;
     try {
       if (event.isRecurrenceException() || cancelled(event) || !event.startDate) continue;
       if (!event.isRecurring()) {
+        // Pre-filter out-of-window events before timezone formatting.
+        const rStart = roughMs(event.startDate);
+        const rEnd = Math.max(rStart, event.endDate ? roughMs(event.endDate) : rStart);
+        if (rEnd < from - 2 * dayMs || rStart > until + 2 * dayMs) continue;
         add(event, event.startDate, event.endDate);
         continue;
       }
-      for (const other of overrides.get(event.uid) ?? []) event.relateException(other);
-      const iterator = event.iterator();
-      for (let i = 0; i < 16000 && --limit > 0 && results.length < 2000; i++) {
+      const exList = overrides.get(event.uid) ?? [];
+      if (isExpiredSeries(event, from, exList.length > 0)) continue;
+      for (const other of exList) event.relateException(other);
+      const jumped = fastForwardStart(event, from);
+      const iterator = jumped ? event.iterator(jumped) : event.iterator();
+      let perEvent = 0;
+      for (
+        let i = 0;
+        i < maxPerEventIterations && perEvent < maxPerEventResults && results.length < maxTotalResults;
+        i++
+      ) {
         const next = iterator.next();
-        if (!next || next.toUnixTime() * 1000 > until + 86400000) break;
-        if (next.toUnixTime() * 1000 < from - 32 * 86400000) continue;
+        if (!next || next.toUnixTime() * 1000 > until + dayMs) break;
+        if (next.toUnixTime() * 1000 < from - 32 * dayMs) continue;
         const {item, startDate, endDate} = event.getOccurrenceDetails(next);
-        add(item, startDate, endDate);
+        if (add(item, startDate, endDate)) perEvent++;
       }
     } catch {
       // A damaged record must not suppress the rest of the user's calendar.

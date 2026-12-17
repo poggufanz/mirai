@@ -130,24 +130,110 @@ export class MprisController {
       failures: 0,
     };
     this.players.set(name, player);
-    for (const [type, signal] of [
-      [props, 'PropertiesChanged'],
-      [iface, 'Seeked'],
-    ]) {
-      const id = this.bus.signal_subscribe(
-        name,
-        type,
-        signal,
-        path,
-        type === props ? iface : null,
-        Gio.DBusSignalFlags.NONE,
-        () => {
-          player.failures = 0;
+    const propId = this.bus.signal_subscribe(
+      name,
+      props,
+      'PropertiesChanged',
+      path,
+      iface,
+      Gio.DBusSignalFlags.NONE,
+      (_bus, _sender, _path, _iface, _signal, args) => {
+        if (player.scope.closed) return;
+        player.failures = 0;
+        try {
+          const [, changed, invalidated] = args.recursiveUnpack<
+            [string, Record<string, unknown>, string[]]
+          >();
+          if (!player.data || invalidated.length > 0 || !changed || !Object.keys(changed).length) {
+            player.scope.after('sync', 35, () => void this.refresh(player));
+            return;
+          }
+          if (changed.PlaybackStatus === 'Stopped') {
+            player.scope.cancel('sync');
+            player.playing = false;
+            player.data = undefined;
+            this.publish();
+            return;
+          }
+          const prevPos = this.position(player);
+          const nextSong = changed.Metadata
+            ? metadata(changed.Metadata as Record<string, unknown>)
+            : null;
+          const nextPlaying =
+            typeof changed.PlaybackStatus === 'string'
+              ? changed.PlaybackStatus === 'Playing'
+              : player.playing;
+          const trackChanged = !!nextSong && nextSong.track !== player.data.track;
+          if (nextPlaying !== player.playing || trackChanged) player.order = ++this.order;
+          player.playing = nextPlaying;
+          if (typeof changed.Rate === 'number') player.rate = changed.Rate;
+          const nextPosition =
+            typeof changed.Position === 'number'
+              ? changed.Position / 1e6
+              : trackChanged
+                ? 0
+                : prevPos;
+          player.stamp = now();
+          const song = nextSong ?? player.data;
+          const canSeek =
+            typeof changed.CanSeek === 'boolean' ? changed.CanSeek : player.data.seekable;
+          const canPause =
+            typeof changed.CanPause === 'boolean'
+              ? changed.CanPause
+              : player.playing
+                ? player.data.toggle
+                : true;
+          const canPlay =
+            typeof changed.CanPlay === 'boolean'
+              ? changed.CanPlay
+              : !player.playing
+                ? player.data.toggle
+                : true;
+          player.data = {
+            ...player.data,
+            ...(nextSong ?? {}),
+            playing: nextPlaying,
+            position: nextPosition,
+            seekable: !!canSeek && song.track.startsWith('/') && song.length > 0,
+            previous:
+              typeof changed.CanGoPrevious === 'boolean' ? changed.CanGoPrevious : player.data.previous,
+            next: typeof changed.CanGoNext === 'boolean' ? changed.CanGoNext : player.data.next,
+            toggle: !!(nextPlaying ? canPause : canPlay),
+          };
+          player.scope.cancel('sync');
+          this.publish();
+        } catch {
           player.scope.after('sync', 35, () => void this.refresh(player));
-        },
-      );
-      player.scope.own(() => this.bus.signal_unsubscribe(id));
-    }
+        }
+      },
+    );
+    player.scope.own(() => this.bus.signal_unsubscribe(propId));
+    const seekId = this.bus.signal_subscribe(
+      name,
+      iface,
+      'Seeked',
+      path,
+      null,
+      Gio.DBusSignalFlags.NONE,
+      (_bus, _sender, _path, _iface, _signal, args) => {
+        if (player.scope.closed) return;
+        player.failures = 0;
+        try {
+          const [microseconds] = args.deepUnpack<[number]>();
+          if (player.data && typeof microseconds === 'number') {
+            player.data = {...player.data, position: Math.max(0, microseconds / 1e6)};
+            player.stamp = now();
+            player.scope.cancel('sync');
+            this.publish();
+            return;
+          }
+        } catch {
+          /* fall back to full refresh */
+        }
+        player.scope.after('sync', 35, () => void this.refresh(player));
+      },
+    );
+    player.scope.own(() => this.bus.signal_unsubscribe(seekId));
     void this.refresh(player);
   }
 
@@ -236,7 +322,7 @@ export class MprisController {
     }
     try {
       await this.call(p, method, args);
-      p.scope.after('sync', 80, () => void this.refresh(p));
+      p.scope.after('sync', 140, () => void this.refresh(p));
     } catch {
       /* Players can vanish between button press and dispatch. */
     }

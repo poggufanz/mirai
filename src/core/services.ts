@@ -6,7 +6,7 @@ import {widgetPair} from './pages';
 import type {Planner} from './planner';
 import {checkRelease, transform} from './process';
 import {forecast, type Weather} from './weather';
-import {calendarLink, Web, WebError} from './web';
+import {calendarLink, Web, WebError, type HttpCache} from './web';
 
 const halfHour = 1800000;
 const backoff = [15000, 45000, 120000, 300000, halfHour];
@@ -22,7 +22,10 @@ export class Services {
   private weatherKey = '';
   private weatherUntil = 0;
   private weatherAttempt = 0;
+  private weatherValidator: HttpCache = {};
   private calendarAttempt = 0;
+  private calendarValidator: HttpCache = {};
+  private lyricCache = new Map<string, {lines: Lyric[]; status: string}>();
   private lastMedia?: Media;
   private song = '';
   private position = 0;
@@ -86,6 +89,15 @@ export class Services {
     this.life.cancel('lyrics');
     this.lyrics = empty();
     if (!media || !key) return true;
+    const cached = this.lyricCache.get(key);
+    if (cached) {
+      this.lyricCache.delete(key);
+      this.lyricCache.set(key, cached);
+      this.lyrics.lines = cached.lines;
+      this.lyrics.status = cached.status;
+      this.advance();
+      return true;
+    }
     const title = encodeURIComponent(media.title.slice(0, 320));
     const artist = encodeURIComponent(media.artist.slice(0, 240));
     const duration = Math.round(media.length);
@@ -122,6 +134,12 @@ export class Services {
             : result.instrumental
               ? 'Instrumental'
               : result.plain || 'No synced lyrics found on LRCLIB.';
+          this.lyricCache.delete(key);
+          this.lyricCache.set(key, {lines: this.lyrics.lines, status: this.lyrics.status});
+          if (this.lyricCache.size > 24) {
+            const oldest = this.lyricCache.keys().next().value;
+            if (oldest !== undefined) this.lyricCache.delete(oldest);
+          }
           this.advance();
           this.changed();
         },
@@ -165,6 +183,7 @@ export class Services {
     if (!active || !samePlace) {
       this.weather = undefined;
       this.weatherAttempt = 0;
+      this.weatherValidator = {};
     }
     this.weatherStatus = '';
     if (!active) return;
@@ -174,16 +193,20 @@ export class Services {
         'weather',
         async (cancel) => {
           const url = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?' + query;
-          const result = forecast(JSON.parse(await this.web.get(url, cancel)));
+          const text = await this.web.get(url, cancel, {cache: this.weatherValidator});
+          if (this.weatherValidator.notModified && this.weather)
+            return {data: this.weather, expires: this.weatherValidator.expires};
+          const result = forecast(JSON.parse(text));
           if (!result) throw new WebError('No forecast for this location.');
-          return result;
+          return {data: result, expires: this.weatherValidator.expires};
         },
-        (data) => {
+        ({data, expires}) => {
           this.weatherAttempt = 0;
           this.weather = data;
           this.weatherStatus = '';
-          this.weatherUntil = Date.now() + halfHour;
-          this.life.after('weather', halfHour, () => this.updateWeather(true));
+          const wait = expires ? Math.max(900000, Math.min(7200000, expires - Date.now())) : halfHour;
+          this.weatherUntil = Date.now() + wait;
+          this.life.after('weather', wait, () => this.updateWeather(true));
           this.changed();
         },
         (message) => {
@@ -211,6 +234,7 @@ export class Services {
     if (!active || reset) {
       this.planner.events = [];
       this.calendarAttempt = 0;
+      this.calendarValidator = {};
     }
     this.planner.calendarStatus = '';
     if (!active) return;
@@ -220,7 +244,11 @@ export class Services {
       async (cancel) => {
         const url = await this.web.credential('calendar', cancel);
         if (!url || !calendarLink(url)) throw new WebError('Add your Google Calendar link in Preferences.');
-        const data = await this.web.get(url, cancel, {maxBytes: 8 * 1024 * 1024});
+        const data = await this.web.get(url, cancel, {
+          maxBytes: 8 * 1024 * 1024,
+          cache: this.calendarValidator,
+        });
+        if (this.calendarValidator.notModified) return null;
         const result = await transform(['gjs', '-m', this.path + '/calendar.js'], data, cancel);
         const events = JSON.parse(result) as CalendarEvent[];
         if (!Array.isArray(events)) throw new WebError('Could not read the calendar.');
@@ -228,7 +256,7 @@ export class Services {
       },
       (events) => {
         this.calendarAttempt = 0;
-        this.planner.events = events;
+        if (events !== null) this.planner.events = events;
         this.planner.calendarStatus = '';
         this.life.after('calendar', halfHour, () => this.updateCalendar(false));
         this.changed();

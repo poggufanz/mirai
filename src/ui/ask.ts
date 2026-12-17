@@ -35,6 +35,7 @@ export class Ask {
   private switchMode = segments(['Ask', 'Translate'], (translate) => this.mode(translate));
   private clear = action('New chat', () => this.reset(false));
   private submit = action('Send', () => this.send(), 'mirai-primary');
+  private setupButton;
   private copy = iconButton('Copy answer', 'edit-copy-symbolic', () => {
     copy(this.answer.text);
     this.status.text = 'Copied to clipboard';
@@ -64,7 +65,10 @@ export class Ask {
     private web: Web,
     private resize: () => void,
     private focus: () => void,
+    preferences: () => void = () => {},
   ) {
+    this.setupButton = action('Preferences', preferences, 'mirai-chip');
+    this.setupButton.visible = false;
     this.actor.add_child(row(this.switchMode.actor, space(), this.clear));
     this.input.add_style_class_name('mirai-prompt');
     this.input.clutter_text.set_single_line_mode(false);
@@ -81,8 +85,14 @@ export class Ask {
     this.answerBody.add_child(this.answer);
     this.actor.add_child(this.output);
     this.actor.add_child(this.sideBySide);
-    this.actor.add_child(row(this.status, space(), this.copy, this.submit));
+    this.actor.add_child(row(this.status, space(), this.setupButton, this.copy, this.submit));
     this.status.x_expand = true;
+    this.life.signal(
+      settings,
+      settings.connect('changed::translate-to', () => {
+        if (this.translate) this.languages.text = 'Detect language   →   ' + this.language;
+      }),
+    );
     this.mode(false);
   }
 
@@ -152,12 +162,13 @@ export class Ask {
     return this.settings.get_string('translate-to').trim().slice(0, 60) || 'Indonesian';
   }
 
-  private result(value: string, status: string) {
+  private result(value: string, status: string, showSetup = false) {
     const appeared = !this.copy.visible && !!value;
     this.answer.text = value || (this.translate ? 'Translation' : '');
     if (this.translate && !value) this.answer.add_style_class_name('mirai-muted');
     else this.answer.remove_style_class_name('mirai-muted');
     this.status.text = status;
+    this.setupButton.visible = showSetup;
     this.copy.visible = !!value;
     this.output.visible = this.translate || !!value;
     if (appeared && this.answerBody.mapped) slideIn(this.answerBody, 5, 200);
@@ -169,14 +180,16 @@ export class Ask {
     const value = this.input.text;
     this.undo.push(value);
     this.life.cancel('quick');
+    let resized = false;
     if (this.automatic || this.translate) {
       this.automatic = false;
       this.result('', this.hint);
+      resized = true;
     }
     if (!this.busy && !this.translate && value.trim().endsWith('=')) {
       this.life.after('quick', 140, () => this.quick(value.trim()));
     }
-    if (this.actor.mapped) this.resize();
+    if (!resized && this.actor.mapped) this.resize();
   }
 
   private quick(value: string) {
@@ -275,8 +288,9 @@ export class Ask {
     const text = this.input.text.trim();
     if (!text || (!this.translate && this.quick(text))) return;
     this.automatic = false;
+    const previousAnswer = this.copy.visible ? this.answer.text : '';
     this.loading(true);
-    this.result('', 'Connecting to Gemini…');
+    this.result(previousAnswer, 'Connecting to Gemini…');
     const target = this.translate ? this.language : null;
     const body = question(
       text,
@@ -331,7 +345,7 @@ export class Ask {
       },
       (message) => {
         this.loading(false);
-        this.result('', message);
+        this.result(previousAnswer, message, message.includes('Preferences'));
         this.focus();
       },
     );

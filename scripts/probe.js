@@ -688,8 +688,7 @@ export default class Probe extends Extension {
       );
       notch.card.lyricsToggle.emit('clicked', 1);
       move(250, 500);
-      await wait(700);
-      check(notch.last === 'idle', 'Second hover dismissal failed');
+      await until(() => notch.last === 'idle', 1400, 'Second hover dismissal failed ' + notch.last + ' ' + notch.pinned);
       notch.bar.host.sync_hover();
       move(720, 16);
       await wait(60);

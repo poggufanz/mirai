@@ -87,6 +87,7 @@ async function sample(input: Gio.InputStream, cancel: Gio.Cancellable) {
 export class Artwork {
   private uri = '';
   private fallback = new Gio.ThemedIcon({name: 'audio-x-generic-symbolic'});
+  private cache = new Map<string, {icon: Gio.Icon; tint: RGB}>();
   tint: RGB = fallbackTint;
 
   constructor(
@@ -95,10 +96,27 @@ export class Artwork {
     private repaint: () => void,
   ) {}
 
+  private remember(uri: string, entry: {icon: Gio.Icon; tint: RGB}) {
+    this.cache.delete(uri);
+    this.cache.set(uri, entry);
+    if (this.cache.size > 16) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+  }
+
   update(uri: string) {
     if (uri === this.uri) return;
     this.uri = uri;
     this.web.cancel('artwork');
+    const cached = this.cache.get(uri);
+    if (cached) {
+      this.remember(uri, cached);
+      this.tint = cached.tint;
+      this.display(cached.icon);
+      this.repaint();
+      return;
+    }
     this.tint = fallbackTint;
     this.display(this.fallback);
     const local = uri.startsWith('file:///');
@@ -116,7 +134,11 @@ export class Artwork {
         return {bytes, tint};
       },
       ({bytes, tint}) => {
-        if (bytes) this.display(Gio.BytesIcon.new(bytes));
+        if (bytes) {
+          const icon = Gio.BytesIcon.new(bytes);
+          this.remember(uri, {icon, tint});
+          this.display(icon);
+        }
         this.tint = tint;
         this.repaint();
       },

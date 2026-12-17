@@ -122,7 +122,7 @@ export class Notch {
     (hud) => {
       if (this.system) this.showSystem(hud);
     },
-    () => this.refresh(),
+    () => this.refresh('power'),
   );
   private body = new St.BoxLayout({...column, x_expand: true});
   private viewport = scrollable(this.body);
@@ -194,14 +194,20 @@ export class Notch {
     this.planner = new Planner(
       settings,
       (reminder) => this.remind(reminder),
-      () => this.refresh(),
+      () => this.refresh('planner'),
       () => this.player?.pause(),
     );
-    this.services = new Services(this.planner, path, () => this.refresh());
+    this.services = new Services(this.planner, path, () => this.refresh('services'));
     this.artwork = new Artwork(this.services.web, (cover) => this.card.artwork(cover), resize);
-    this.ask = new Ask(settings, this.services.web, resize, () => {
-      if (this.tab === 'ask') this.edit(this.ask.input);
-    });
+    this.ask = new Ask(
+      settings,
+      this.services.web,
+      resize,
+      () => {
+        if (this.tab === 'ask') this.edit(this.ask.input);
+      },
+      prefs,
+    );
     this.ocr = new Ocr(path, (detail, result, failed) => {
       if (this.life.closed || !settings.get_boolean('enable-ocr') || this.locked) return;
       if (result) {
@@ -321,11 +327,13 @@ export class Notch {
     });
   }
 
-  private refresh() {
+  private refresh(domain: 'all' | 'power' | 'planner' | 'services' = 'all') {
     if (this.life.closed) return;
-    this.services.updateWeather();
-    if (this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
-    if (this.tab === 'hub') this.dashboard.draw();
+    if (domain === 'all' || domain === 'planner') this.services.updateWeather();
+    if (domain !== 'power' && this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
+    if (this.tab === 'hub') {
+      if (domain !== 'power' || this.settings.get_boolean('enable-widgets')) this.dashboard.draw();
+    }
     this.render();
   }
 
@@ -630,7 +638,10 @@ export class Notch {
       this.edit();
       this.tasks.leave();
     }
-    if (this.tab && key !== 'debug-state') this.refresh();
+    if (this.tab && key !== 'debug-state') {
+      if (this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
+      if (this.tab === 'hub') this.dashboard.draw();
+    }
     this.syncVisibility();
   }
 

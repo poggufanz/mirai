@@ -80,7 +80,6 @@ export class Navigation {
         }
         this.hideName();
         this.hovered = button;
-        this.watchHover();
         this.life.after('name', 360, () => {
           if (!button.mapped || !button.hover) return;
           this.tooltip.text = button.accessible_name ?? '';
@@ -133,16 +132,6 @@ export class Navigation {
     }
   }
 
-  private watchHover() {
-    this.life.cancel('hover-watch');
-    if (this.life.closed || !this.actor.mapped || (!this.shown && !this.hovered)) return;
-    this.life.after('hover-watch', 180, () => {
-      if (this.life.closed || !this.actor.mapped) return;
-      this.syncHover();
-      if (this.shown || this.hovered) this.watchHover();
-    });
-  }
-
   private preview(reset = false) {
     if (this.life.closed) return;
     const buttons = [...this.names.keys()];
@@ -193,15 +182,12 @@ export class Navigation {
         if (glyph) pop(glyph, 1.05, 210);
       }
     }
-    if (next && !next.has_key_focus()) this.watchHover();
-    else if (!this.hovered) this.life.cancel('hover-watch');
   }
 
   private hideName() {
     if (this.life.closed) return;
     this.life.cancel('name');
     this.hovered = undefined;
-    if (!this.shown) this.life.cancel('hover-watch');
     this.tooltip.hide();
   }
 

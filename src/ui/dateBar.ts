@@ -476,19 +476,30 @@ export class DateBar {
       return;
     }
     this.leftTab =
-      this.ring.visible && ringPage ? ringPage : focus ? 'timer' : hasShelf ? 'shelf' : 'expanded';
+      this.ring.visible && ringPage
+        ? ringPage
+        : media && hasMedia
+          ? 'expanded'
+          : hasShelf
+            ? 'shelf'
+            : focus
+              ? 'timer'
+              : 'expanded';
     this.rightTab = focus ? 'timer' : !hasMedia && hasShelf ? 'shelf' : 'expanded';
     this.left.accessible_name = this.ring.visible
       ? 'Progress ' + Math.round(this.progress * 100) + '%'
-      : focus
-        ? 'Focus timer'
+      : media && hasMedia
+        ? 'Media'
         : hasShelf
           ? 'Shelf'
-          : 'Media';
+          : focus
+            ? 'Focus timer'
+            : 'Media';
     this.right.accessible_name =
       this.rightTab === 'timer' ? 'Focus timer' : this.rightTab === 'shelf' ? 'Shelf' : 'Media';
-    this.utility.icon_name = focus ? 'alarm-symbolic' : hasShelf ? 'folder-symbolic' : 'view-grid-symbolic';
-    this.card.waves.visible = media && !focus && !this.ring.visible && !this.line.visible;
+    this.utility.icon_name =
+      !hasShelf && focus ? 'alarm-symbolic' : hasShelf ? 'folder-symbolic' : 'view-grid-symbolic';
+    this.card.waves.visible = media && !this.ring.visible && !this.line.visible;
     this.utility.visible = !this.card.waves.visible && !this.ring.visible && !this.line.visible;
     if (this.line.visible) {
       this.leftTab = 'expanded';
