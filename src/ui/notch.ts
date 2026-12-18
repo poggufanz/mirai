@@ -25,7 +25,7 @@ import St from 'gi://St';
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {geometry, notchWidth} from '../core/format';
+import {compactLyricMaxSide, geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
 import {needsMediaClock, normalizeState, view, type Tab, type Debug, type View} from '../core/state';
 import {MprisController, type Media} from '../core/mpris';
@@ -899,7 +899,8 @@ export class Notch {
       state === 'media' && this.debug === 'live' && this.settings.get_boolean('compact-lyrics')
         ? (lyrics.lines[lyrics.index]?.text ?? '')
         : '';
-    this.bar.lyric(compactLine, !this.saving);
+    const expandLyrics = this.settings.get_string('compact-lyrics-mode') === 'expand';
+    this.bar.lyric(compactLine, !this.saving, expandLyrics);
     const ringMode = this.settings.get_string('status-ring');
     const ring =
       ringMode === 'water' && this.settings.get_boolean('enable-water')
@@ -983,18 +984,20 @@ export class Notch {
     const factor = this.theme.scale_factor;
     const scale = this.settings.get_double('notch-scale');
     const minimum = this.settings.get_int('notch-width');
+    const clock = this.bar.date.get_preferred_width(-1)[1];
+    const expandLyrics = this.settings.get_string('compact-lyrics-mode') === 'expand';
+    const maxLyricSide = compactLyricMaxSide(monitor.width, clock, factor, expandLyrics);
     const side =
       state === 'focus'
         ? 62
         : state === 'media'
-          ? this.bar.lyricWidth(factor)
+          ? this.bar.lyricWidth(factor, maxLyricSide)
           : state === 'notification'
             ? 170
             : this.bar.hasHud
               ? 116
               : 44;
     const target = this.panel.visible ? drawerWidth : minimum;
-    const clock = this.bar.date.get_preferred_width(-1)[1];
     const requested = notchWidth(Math.max(minimum, target) * factor, clock, side * factor, scale);
     const bounds = geometry(monitor.x, monitor.width, requested, scale);
     const width = bounds.width;

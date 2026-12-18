@@ -30,3 +30,9 @@ export function metadata(values: Record<string, unknown>) {
 export function notchWidth(requested: number, clock: number, side: number, scale: number) {
   return Math.max(requested, Math.ceil((clock + 2 * side) / scale));
 }
+
+export function compactLyricMaxSide(monitorWidth: number, clockWidth: number, factor: number, expand: boolean) {
+  if (!expand) return 170;
+  const safe = Math.floor((monitorWidth * 0.68 - clockWidth) / (2 * Math.max(1, factor)));
+  return Math.max(170, Math.min(380, safe));
+}

@@ -258,6 +258,13 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Send the song title, artist and duration to LRCLIB for matching.',
   );
   const compactLyrics = toggle(media, 'compact-lyrics', 'Show the current line in the top bar');
+  const compactLyricsMode = select(
+    media,
+    'compact-lyrics-mode',
+    'Top bar lyric display',
+    ['scroll', 'expand'],
+    ['Scroll right to left', 'Expand notch to fit'],
+  );
   const splitLyrics = toggle(
     media,
     'split-lyrics',
@@ -273,6 +280,15 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   const historySize = spin(media, 'history-size', 'Recent texts', 5, 100, 5);
   couple('enable-media', [mediaArt, visualizer, lyricsToggle]);
   couple('enable-lyrics', [compactLyrics, splitLyrics]);
+  const syncCompactLyricsMode = () => {
+    compactLyricsMode.sensitive =
+      settings.get_boolean('enable-lyrics') && settings.get_boolean('compact-lyrics');
+  };
+  syncCompactLyricsMode();
+  const compactLyricsModeId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'enable-lyrics' || changed === 'compact-lyrics') syncCompactLyricsMode();
+  });
+  unbind.push(() => settings.disconnect(compactLyricsModeId));
   couple('enable-shelf', [clipboardToggle, historySize]);
 
   const daily = page('Daily', 'alarm-symbolic');

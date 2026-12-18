@@ -32,6 +32,7 @@
     <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>
     <key name="enable-visualizer" type="b"><default>true</default><summary>Audio-reactive top-bar beat visualizer</summary></key>
     <key name="compact-lyrics" type="b"><default>false</default><summary>Display the current lyric in the panel</summary></key>
+    <key name="compact-lyrics-mode" type="s"><default>'scroll'</default><summary>Top bar lyric style: scroll or expand</summary></key>
     <key name="split-lyrics" type="b"><default>false</default><summary>Show a side-by-side media and lyrics layout</summary></key>
     <key name="water-reminders" type="b"><default>false</default><summary>Remind me to drink</summary></key>
     <key name="prayer-reminders" type="b"><default>false</default><summary>Remind me before prayer</summary></key>

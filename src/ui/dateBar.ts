@@ -54,6 +54,7 @@ export class DateBar {
   });
   private lyricTimeline?: Clutter.Timeline;
   private lyricAnimate = true;
+  private lyricExpand = false;
   private calendar = icon('x-office-calendar-symbolic', 15);
   private ring = new St.DrawingArea({x_align: center, y_align: center});
   private progress = 0;
@@ -322,10 +323,11 @@ export class DateBar {
     else this.open(tab);
   }
 
-  lyric(line: string, animate = true) {
+  lyric(line: string, animate = true, expand = false) {
     const changed = this.line.text !== line;
-    const animateChanged = this.lyricAnimate !== animate;
+    const modeChanged = this.lyricAnimate !== animate || this.lyricExpand !== expand;
     this.lyricAnimate = animate;
+    this.lyricExpand = expand;
     this.line.text = line;
     this.lyricClone.text = line;
     this.line.visible = this.lyricClip.visible = !!line;
@@ -334,7 +336,7 @@ export class DateBar {
       this.lyricClip.width = -1;
       return;
     }
-    if (changed || animateChanged) {
+    if (changed || modeChanged) {
       this.stopLyricMarquee();
       if (changed) {
         this.lyricClip.width = -1;
@@ -358,10 +360,17 @@ export class DateBar {
       this.stopLyricMarquee();
       return;
     }
+    if (this.lyricExpand && this.host.get_transition('width')) {
+      this.stopLyricMarquee();
+      this.lyricTrack.x_align = center;
+      this.lyricClip.width = -1;
+      this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+      return;
+    }
     const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-    const maxClip = Math.round(150 * factor);
+    const maxClip = Math.round((this.lyricExpand ? 360 : 150) * factor);
     const leftRoom = this.left.width > 0 ? Math.floor(this.left.width - 10 * factor) : maxClip;
-    const available = Math.min(maxClip, leftRoom);
+    const available = this.lyricExpand ? leftRoom : Math.min(maxClip, leftRoom);
     if (available <= 0) return;
     this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
     const textWidth = this.line.get_preferred_width(-1)[1];
@@ -371,7 +380,7 @@ export class DateBar {
       this.lyricClip.width = -1;
       return;
     }
-    if (!this.lyricAnimate || !motionAllowed()) {
+    if (this.lyricExpand || !this.lyricAnimate || !motionAllowed()) {
       this.stopLyricMarquee();
       this.lyricTrack.x_align = center;
       this.lyricClip.width = available;
@@ -402,13 +411,13 @@ export class DateBar {
     timeline.start();
   }
 
-  lyricWidth(factor: number) {
+  lyricWidth(factor: number, maxSide = 170) {
     if (!this.line.visible) return 44;
     const mode = this.line.clutter_text.get_ellipsize();
     this.line.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
     const width = this.line.get_preferred_width(-1)[1];
     this.line.clutter_text.set_ellipsize(mode);
-    return clamp(width / factor + 22, 56, 170);
+    return clamp(width / factor + 22, 56, maxSide);
   }
 
   setBanner(path: string) {
@@ -578,7 +587,10 @@ export class DateBar {
       const timing = {
         duration: this.active ? duration : 0,
         mode: Clutter.AnimationMode.EASE_OUT_QUINT,
-        onComplete: () => this.onAlign?.(),
+        onComplete: () => {
+          this.onAlign?.();
+          if (this.lyricClip.mapped && this.line.visible) this.syncLyricMarquee();
+        },
       };
       const monitor = Main.layoutManager.primaryMonitor;
       if (this.fullscreen && monitor) {

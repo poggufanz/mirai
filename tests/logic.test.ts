@@ -2,7 +2,7 @@ import './activities.test';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {view, normalizeState, batteryEvent, selectPlayer, needsMediaClock} from '../src/core/state';
-import {formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
+import {compactLyricMaxSide, formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
 import {mergeFiles, removeFile} from '../src/core/files';
 import {isPublicIp, publicHttpsHost} from '../src/core/url';
@@ -137,4 +137,11 @@ test('MPRIS clock polling runs only when media UI or compact lyrics are visible'
   assert.equal(needsMediaClock({...base, state: 'expanded'}), true);
   assert.equal(needsMediaClock({...base, state: 'expanded', hidden: true}), false);
   assert.equal(needsMediaClock({...base, state: 'hub'}), false);
+});
+test('compact lyric width stays compact in scroll mode and expands safely within the monitor in expand mode', () => {
+  assert.equal(compactLyricMaxSide(1920, 100, 1, false), 170);
+  assert.equal(compactLyricMaxSide(1920, 100, 1, true), 380);
+  assert.equal(compactLyricMaxSide(1440, 100, 1, true), 380);
+  assert.equal(compactLyricMaxSide(1440, 200, 2, true), 194);
+  assert.equal(compactLyricMaxSide(800, 120, 1, true), 212);
 });
