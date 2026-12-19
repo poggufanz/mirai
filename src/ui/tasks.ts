@@ -6,7 +6,6 @@ import {
   clock,
   colors,
   day,
-  onDay,
   parseDate,
   reorder,
   shift,
@@ -304,21 +303,13 @@ export class Tasks {
     const last = days[days.length - 1];
     const startKey = day(first);
     const endKey = day(last);
-    const rangeStart = new Date(first.getFullYear(), first.getMonth(), first.getDate()).getTime();
-    const rangeEnd = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).getTime();
     for (const t of this.planner.tasks) {
       if (t.date >= startKey && t.date <= endKey) busy.add(t.date);
     }
-    for (const e of this.planner.events) {
-      const evEnd = e.end > e.start ? e.end : e.start + 1;
-      if (evEnd <= rangeStart || e.start >= rangeEnd) continue;
-      const cur = new Date(Math.max(e.start, rangeStart));
-      cur.setHours(12, 0, 0, 0);
-      const limit = Math.min(evEnd, rangeEnd);
-      while (cur.getTime() - 43200000 < limit) {
-        if (onDay(e, cur)) busy.add(day(cur));
-        cur.setDate(cur.getDate() + 1);
-      }
+    const byDay = this.planner.eventsByDay();
+    for (const date of days) {
+      const key = day(date);
+      if ((byDay.get(key)?.length ?? 0) > 0) busy.add(key);
     }
     const todayKey = day(new Date());
     const selectedKey = day(this.selected);
@@ -405,7 +396,7 @@ export class Tasks {
       );
       list.add_child(undoRow);
     }
-    for (const e of this.planner.events.filter((e) => onDay(e, this.selected))) list.add_child(eventRow(e));
+    for (const e of this.planner.eventsOnDay(this.selected)) list.add_child(eventRow(e));
     items.forEach((task, i) => list.add_child(this.taskRow(task, i, items)));
     if (!list.get_n_children()) list.add_child(label('No tasks or events for this day.', 'mirai-muted', true));
     if (this.error) list.add_child(label(this.error, 'mirai-error', true));

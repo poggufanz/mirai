@@ -8,7 +8,6 @@ import {
   daysBetween,
   decodeNotes,
   moon,
-  onDay,
   parseDate,
   shift,
   sortedTasks,
@@ -20,7 +19,7 @@ import {clamp} from '../core/format';
 import {activities, widgetPair, widgets, type Activity, type HubSection, type Widget} from '../core/pages';
 import type {Planner} from '../core/planner';
 import {worldClock, zoneTime} from '../core/prayer';
-import type {Power} from '../core/state';
+import type {PeripheralBattery, Power} from '../core/state';
 import type {Services} from '../core/services';
 import {eventRow} from './tasks';
 import type {Focus} from './focus';
@@ -55,6 +54,7 @@ export class Dashboard {
   private editing = false;
   private section?: HubSection;
   private lastWater?: number;
+  private notifFilter = '';
   private noteLife = new Lifetime();
   private flushNote?: () => void;
 
@@ -67,6 +67,7 @@ export class Dashboard {
     private resize: () => void,
     private preferences: () => void,
     private focus: (entry?: St.Entry) => void,
+    private peripherals: () => PeripheralBattery[] = () => [],
   ) {
     this.controls.add_child(this.pomodoro.actor);
     this.controls.add_child(this.waterCard);
@@ -198,16 +199,30 @@ export class Dashboard {
         };
       case 'battery': {
         const battery = this.power();
-        if (!battery) return {main: 'AC power', sub: 'No battery detected', icon: 'battery-missing-symbolic'};
+        const extras = this.peripherals();
+        const extraLines = extras.map((p) => p.name + '  ·  ' + p.percent + '%');
+        if (!battery) {
+          if (extras.length) {
+            const first = extras[0];
+            return {
+              main: first.percent + '%',
+              sub: first.name,
+              icon: first.icon,
+              more: extraLines.join('\n'),
+            };
+          }
+          return {main: 'AC power', sub: 'No battery detected', icon: 'battery-missing-symbolic'};
+        }
         const status =
           battery.state === 1 ? 'Charging' : battery.state === 4 ? 'Fully charged' : 'On battery';
+        const base = battery.seconds
+          ? mins(Math.ceil(battery.seconds / 60)) + (battery.state === 1 ? ' to full' : ' remaining')
+          : 'No time estimate available';
         return {
           main: battery.percent + '%',
           sub: status,
           icon: 'battery-good-symbolic',
-          more: battery.seconds
-            ? mins(Math.ceil(battery.seconds / 60)) + (battery.state === 1 ? ' to full' : ' remaining')
-            : 'No time estimate available',
+          more: extraLines.length ? base + '\n' + extraLines.join('\n') : base,
         };
       }
       case 'world': {
@@ -321,7 +336,7 @@ export class Dashboard {
     const tasks = this.enabled('tasks')
       ? sortedTasks(this.planner.tasks, day(now), false).filter((t) => !t.done)
       : [];
-    const event = this.planner.events.find((e) => e.end > +now && onDay(e, now));
+    const event = this.planner.eventsOnDay(now).find((e) => e.end > +now);
     const summary =
       note ||
       event?.title ||
@@ -359,16 +374,18 @@ export class Dashboard {
       if (extra.text) list.add_child(label(extra.text, 'mirai-note', true));
     }
     list.add_child(label('Next seven days', 'mirai-muted'));
-    const events = this.planner.events.filter((item) => item.end >= +now && item.start < +end);
     const open = showTasks
       ? this.planner.tasks.filter((t) => !t.done && t.date >= day(now) && t.date < day(end))
       : [];
-    if (!events.length && !open.length) list.add_child(label('No upcoming tasks or events.', 'mirai-caption'));
-    for (let i = 0; i < 7; i++) {
+    let anyAgenda = open.length > 0;
+    const weekDays = Array.from({length: 7}, (_, i) => {
       const d = shift(now, i);
-      const key = day(d);
-      const tasks = sortedTasks(open, key, false);
-      const dayEvents = events.filter((e) => onDay(e, d));
+      const dayEvents = this.planner.eventsOnDay(d).filter((item) => item.end >= +now && item.start < +end);
+      if (dayEvents.length) anyAgenda = true;
+      return {d, key: day(d), tasks: sortedTasks(open, day(d), false), dayEvents};
+    });
+    if (!anyAgenda) list.add_child(label('No upcoming tasks or events.', 'mirai-caption'));
+    for (const {d, key, tasks, dayEvents} of weekDays) {
       if (!tasks.length && !dayEvents.length) continue;
       const goto = () => this.open('tasks', key);
       const date = d.toLocaleDateString(undefined, {weekday: 'long', month: 'short', day: 'numeric'});
@@ -383,17 +400,80 @@ export class Dashboard {
     }
     const clear = action('Clear', () => {
       this.planner.notifications = [];
+      this.notifFilter = '';
       this.show('today');
     });
     clear.visible = this.planner.notifications.length > 0;
     list.add_child(row(label('Recent notifications', 'mirai-muted'), space(), clear));
-    if (!this.planner.notifications.length) list.add_child(label('No recent notifications.', 'mirai-caption'));
-    for (const n of this.planner.notifications) {
+    const apps = [...new Set(this.planner.notifications.map((n) => n.app || n.title).filter(Boolean))];
+    if (this.notifFilter && !apps.includes(this.notifFilter)) this.notifFilter = '';
+    if (apps.length >= 2) {
+      const filterRow = row();
+      filterRow.add_style_class_name('mirai-note-tabs');
+      filterRow.add_child(
+        action(
+          'All',
+          () => {
+            this.notifFilter = '';
+            this.show('today');
+          },
+          !this.notifFilter ? 'mirai-chip mirai-primary' : 'mirai-chip',
+        ),
+      );
+      for (const appName of apps.slice(0, 6)) {
+        filterRow.add_child(
+          action(
+            appName.slice(0, 14),
+            () => {
+              this.notifFilter = appName;
+              this.show('today');
+            },
+            this.notifFilter === appName ? 'mirai-chip mirai-primary' : 'mirai-chip',
+          ),
+        );
+      }
+      const filterScroll = new St.ScrollView({
+        hscrollbar_policy: St.PolicyType.AUTOMATIC,
+        vscrollbar_policy: St.PolicyType.NEVER,
+        overlay_scrollbars: true,
+        x_expand: true,
+      });
+      filterScroll.set_child(filterRow);
+      list.add_child(filterScroll);
+    }
+    const visibleNotifs = this.notifFilter
+      ? this.planner.notifications.filter((n) => (n.app || n.title) === this.notifFilter)
+      : this.planner.notifications;
+    if (!visibleNotifs.length) list.add_child(label('No recent notifications.', 'mirai-caption'));
+    for (const n of visibleNotifs) {
       const item = stack('mirai-message');
       const title = label(n.title, 'mirai-label', true);
       title.x_expand = true;
-      item.add_child(row(title, label(clock(n.date), 'mirai-caption')));
-      if (n.detail) item.add_child(label(n.detail, 'mirai-muted', true));
+      const dismiss = iconButton(
+        'Dismiss notification',
+        'window-close-symbolic',
+        () => {
+          this.planner.notifications = this.planner.notifications.filter((x) => x !== n);
+          this.show('today');
+        },
+        'mirai-small',
+      );
+      const header = row(
+        icon(n.icon || 'mail-unread-symbolic', 14),
+        title,
+        label(clock(n.date), 'mirai-caption'),
+        dismiss,
+      );
+      const body = stack();
+      body.add_child(header);
+      if (n.app && n.app !== n.title) body.add_child(label(n.app, 'mirai-caption'));
+      if (n.detail) body.add_child(label(n.detail, 'mirai-muted', true));
+      if (n.activate) {
+        const activate = n.activate;
+        item.add_child(listButton(n.title, activate, body));
+      } else {
+        item.add_child(body);
+      }
       list.add_child(item);
     }
     this.detailView.add_child(scrollable(list, 264));

@@ -105,6 +105,7 @@ export type ClipboardData = {
   surface?: string;
   tone?: SurfaceTone;
 };
+export type TrayUpdate = Partial<ShelfData & ClipboardData>;
 export type TrayMessage =
   | ShelfData
   | {copy: string}

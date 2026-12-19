@@ -17,7 +17,7 @@ export class QuickShelf {
   private life = new Lifetime();
   private tray?: Lifetime;
   private channel?: TrayChannel;
-  private history = new ClipboardHistory(() => this.updateTray());
+  private history = new ClipboardHistory(() => this.updateTray('history'));
   private window?: Meta.Window;
   private files: string[] = [];
   private texts: string[] = [];
@@ -135,7 +135,7 @@ export class QuickShelf {
       this.files = [];
       this.texts = [];
       this.fileLabel.text = 'File tray';
-    } else this.updateTray();
+    } else this.updateTray('history');
   }
 
   setSurface(color: string, glass: boolean, tone: SurfaceTone = 'dark') {
@@ -145,7 +145,7 @@ export class QuickShelf {
     if (this.frost) setFrost(this.frost, glass, false, tone === 'light');
     if (!changed) return;
     this.surface = color;
-    this.updateTray();
+    this.updateTray('surface');
   }
 
   get joined() {
@@ -191,13 +191,27 @@ export class QuickShelf {
     if (!this.history.enabled) return;
     this.wantHistory = true;
     this.viewingHistory = true;
-    if (this.channel) this.updateTray();
+    if (this.channel) this.updateTray('history');
   }
 
-  private updateTray() {
+  private updateTray(kind: 'full' | 'surface' | 'history' = 'full') {
     if (!this.channel) return;
+    if (kind === 'surface') {
+      this.channel.send({surface: this.surface, tone: this.tone});
+      return;
+    }
     const showHistory = this.wantHistory;
     this.wantHistory = false;
+    if (kind === 'history') {
+      this.channel.send({
+        enabled: this.history.enabled,
+        history: this.history.ordered,
+        pinned: this.history.pinned,
+        paused: this.history.paused,
+        showHistory,
+      });
+      return;
+    }
     this.channel.send({
       surface: this.surface,
       tone: this.tone,
@@ -227,7 +241,7 @@ export class QuickShelf {
   }
 
   place(visible: boolean, x: number, y: number, width: number) {
-    const resized = !!this.tray && width !== this.rect.width;
+    const resized = !!this.tray && Math.abs(width - this.rect.width) > 2;
     this.rect = {x, y, width};
     this.visible = visible;
     this.life.cancel('open');

@@ -1,7 +1,15 @@
 import './activities.test';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {view, normalizeState, batteryEvent, selectPlayer, needsMediaClock} from '../src/core/state';
+import {
+  view,
+  normalizeState,
+  batteryEvent,
+  isAppMuted,
+  peripheralIcon,
+  selectPlayer,
+  needsMediaClock,
+} from '../src/core/state';
 import {compactLyricMaxSide, formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
 import {mergeFiles, removeFile} from '../src/core/files';
@@ -145,4 +153,15 @@ test('compact lyric width stays compact in scroll mode and expands safely within
   assert.equal(compactLyricMaxSide(1440, 100, 1, true), 380);
   assert.equal(compactLyricMaxSide(1440, 200, 2, true), 194);
   assert.equal(compactLyricMaxSide(800, 120, 1, true), 212);
+});
+test('app notification mute filter and Bluetooth peripheral icon mapping behave cleanly', () => {
+  assert.equal(isAppMuted('Slack', 'New message', ' discord , slack '), true);
+  assert.equal(isAppMuted('Calendar', 'Meeting', 'discord, ,'), false);
+  assert.equal(isAppMuted('', 'System update', 'update'), true);
+  assert.equal(peripheralIcon(5), 'input-mouse-symbolic');
+  assert.equal(peripheralIcon(6), 'input-keyboard-symbolic');
+  assert.equal(peripheralIcon(11), 'input-gaming-symbolic');
+  assert.equal(peripheralIcon(12), 'input-tablet-symbolic');
+  assert.equal(peripheralIcon(17), 'audio-headphones-symbolic');
+  assert.equal(peripheralIcon(2), 'bluetooth-active-symbolic');
 });

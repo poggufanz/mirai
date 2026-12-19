@@ -157,7 +157,7 @@ export class Ask {
   private get hint() {
     return this.translate
       ? this.input.text.length + ' / 800  ·  Enter to translate'
-      : 'Enter to send  ·  Shift+Enter for a line  ·  Tab to translate';
+      : 'Enter to send  ·  Tab to translate  ·  Shift+Tab to navigate';
   }
 
   private get language() {
@@ -361,14 +361,15 @@ export class Ask {
 
   key(event: Clutter.Event) {
     const key = event.get_key_symbol();
-    if (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab) {
+    const modifiers = event.get_state();
+    const shift = !!(modifiers & Clutter.ModifierType.SHIFT_MASK);
+    const ctrl = !!(modifiers & Clutter.ModifierType.CONTROL_MASK);
+    if (key === Clutter.KEY_Tab && ((ctrl && !shift) || (!shift && global.stage.key_focus === this.input.clutter_text))) {
       this.mode(!this.translate);
       return true;
     }
     if (global.stage.key_focus !== this.input.clutter_text) return false;
-    const modifiers = event.get_state();
-    const shift = !!(modifiers & Clutter.ModifierType.SHIFT_MASK);
-    if (modifiers & Clutter.ModifierType.CONTROL_MASK && (key === Clutter.KEY_z || key === Clutter.KEY_Z)) {
+    if (ctrl && (key === Clutter.KEY_z || key === Clutter.KEY_Z)) {
       this.setText(this.undo.step(shift ? 1 : -1));
       this.changed();
       return true;

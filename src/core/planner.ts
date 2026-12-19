@@ -3,6 +3,7 @@ import {
   dailyLog,
   day,
   decodeTasks,
+  indexEventsByDay,
   reminders,
   updateLog,
   weeklyMinutes,
@@ -21,7 +22,14 @@ export type Reminder = {
   id?: string;
   current?: () => boolean;
 };
-export type Notice = {title: string; detail: string; date: Date};
+export type Notice = {
+  title: string;
+  detail: string;
+  date: Date;
+  app?: string;
+  icon?: string;
+  activate?: () => void;
+};
 
 export class Planner {
   readonly life = new Lifetime();
@@ -33,6 +41,7 @@ export class Planner {
   private previous = Date.now() - 1500;
   private nextDrink = 0;
   private prayerCache?: {key: string; value: ReturnType<typeof schedule>};
+  private eventIndex?: {source: CalendarEvent[]; length: number; map: Map<string, CalendarEvent[]>};
   tasks: Task[] = [];
 
   constructor(
@@ -95,9 +104,39 @@ export class Planner {
     if (water > 0) this.drinkLater();
   }
 
-  record(title: string, detail: string) {
+  eventsByDay() {
+    if (
+      !this.eventIndex ||
+      this.eventIndex.source !== this.events ||
+      this.eventIndex.length !== this.events.length
+    ) {
+      this.eventIndex = {
+        source: this.events,
+        length: this.events.length,
+        map: indexEventsByDay(this.events),
+      };
+    }
+    return this.eventIndex.map;
+  }
+
+  eventsOnDay(date: Date) {
+    return this.eventsByDay().get(day(date)) ?? [];
+  }
+
+  record(
+    title: string,
+    detail: string,
+    meta?: {app?: string; icon?: string; activate?: () => void},
+  ) {
     if (!this.settings.get_boolean('enable-today')) return;
-    this.notifications.unshift({title: title.slice(0, 256), detail: detail.slice(0, 512), date: new Date()});
+    this.notifications.unshift({
+      title: title.slice(0, 256),
+      detail: detail.slice(0, 512),
+      date: new Date(),
+      ...(meta?.app ? {app: meta.app.slice(0, 80)} : {}),
+      ...(meta?.icon ? {icon: meta.icon} : {}),
+      ...(meta?.activate ? {activate: meta.activate} : {}),
+    });
     this.notifications.length = Math.min(20, this.notifications.length);
   }
 

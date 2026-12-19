@@ -18,6 +18,7 @@ import {
   type ShelfData,
   type SurfaceTone,
   type TrayMessage,
+  type TrayUpdate,
 } from '../core/files';
 
 const channel = GLib.getenv('MIRAI_CHANNEL');
@@ -207,12 +208,31 @@ const search = new Gtk.Entry({
 });
 box.append(search);
 
+const writeCancel = new Gio.Cancellable();
+const pendingWrites: Uint8Array[] = [];
+let writing = false;
+let closing = false;
+function flushWrites() {
+  if (writing || !pendingWrites.length) return;
+  const bytes = pendingWrites.shift()!;
+  writing = true;
+  connection
+    .get_output_stream()
+    .write_all_async(bytes, GLib.PRIORITY_DEFAULT, writeCancel, (stream, result) => {
+      writing = false;
+      try {
+        stream!.write_all_finish(result);
+      } catch {
+        if (!closing) loop.quit();
+        return;
+      }
+      if (pendingWrites.length) flushWrites();
+      else if (closing) loop.quit();
+    });
+}
 function send(message: TrayMessage) {
-  try {
-    connection.get_output_stream().write_all(new TextEncoder().encode(JSON.stringify(message) + '\n'), null);
-  } catch {
-    loop.quit();
-  }
+  pendingWrites.push(new TextEncoder().encode(JSON.stringify(message) + '\n'));
+  flushWrites();
 }
 
 function resetSelection() {
@@ -540,12 +560,18 @@ keys.connect('key-pressed', (_controller, key) => {
 });
 win.add_controller(keys);
 win.connect('close-request', () => {
+  closing = true;
   send({close: true});
-  loop.quit();
+  GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+    loop.quit();
+    return GLib.SOURCE_REMOVE;
+  });
   return false;
 });
 
 function shutdown() {
+  closing = true;
+  writeCancel.cancel();
   clearSearchTimer();
   clearUndo();
   if (copiedTimer) {
@@ -564,21 +590,33 @@ function read(control: Gio.DataInputStream) {
         shutdown();
         return;
       }
-      const next = JSON.parse(line) as ClipboardData;
-      theme(next.surface, next.tone);
-      const nextPaused = !!next.paused;
-      const forceHistory = Boolean(next.showHistory && next.enabled);
-      const redraw =
-        enabled !== next.enabled ||
-        paused !== nextPaused ||
-        showingHistory ||
-        forceHistory;
-      history = next.history;
-      pinned = new Set(next.pinned ?? []);
-      paused = nextPaused;
-      enabled = next.enabled;
-      if (!enabled) showingHistory = false;
-      else if (forceHistory) showingHistory = true;
+      const next = JSON.parse(line) as TrayUpdate;
+      if (next.surface !== undefined || next.tone !== undefined) theme(next.surface, next.tone);
+      let redraw = false;
+      let forceHistory = false;
+      if (next.enabled !== undefined) {
+        if (enabled !== next.enabled) redraw = true;
+        enabled = next.enabled;
+        if (!enabled) showingHistory = false;
+      }
+      if (next.paused !== undefined) {
+        const nextPaused = !!next.paused;
+        if (paused !== nextPaused) redraw = true;
+        paused = nextPaused;
+      }
+      if (next.history !== undefined) {
+        history = next.history;
+        if (showingHistory) redraw = true;
+      }
+      if (next.pinned !== undefined) {
+        pinned = new Set(next.pinned);
+        if (showingHistory) redraw = true;
+      }
+      if (next.showHistory && enabled) {
+        showingHistory = true;
+        redraw = true;
+        forceHistory = true;
+      }
       if (redraw) draw();
       if (forceHistory) search.grab_focus();
       read(control);

@@ -28,6 +28,7 @@
     <key name="notify-battery" type="b"><default>true</default><summary>Show power changes</summary></key>
     <key name="notify-keyboard" type="b"><default>true</default><summary>Show Caps Lock and input source changes</summary></key>
     <key name="notify-banners" type="b"><default>true</default><summary>Show simple GNOME notification banners</summary></key>
+    <key name="muted-apps" type="s"><default>''</default><summary>Comma-separated app names ignored by notch notification banners</summary></key>
     <key name="battery-saver" type="b"><default>true</default><summary>Reduce motion on battery</summary></key>
     <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text in this session</summary></key>
     <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>

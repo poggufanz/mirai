@@ -8,6 +8,7 @@ import {
   daysBetween,
   decodeNotes,
   decodeTasks,
+  indexEventsByDay,
   moon,
   onDay,
   parseDate,
@@ -612,4 +613,10 @@ test('events ending at midnight stay on the preceding day and zero-length events
   assert.ok(onDay(event, new Date(start)));
   assert.equal(onDay(event, new Date(end)), false);
   assert.ok(onDay({...event, start: end}, new Date(end)));
+  const spanEnd = +new Date(2026, 11, 18, 12, 0);
+  const idx = indexEventsByDay([event, {title: 'Multi-day', start, end: spanEnd, allDay: false}]);
+  assert.equal(idx.get('2026-12-16')?.length, 2);
+  assert.equal(idx.get('2026-12-17')?.map((e) => e.title).join(','), 'Multi-day');
+  assert.equal(idx.get('2026-12-18')?.map((e) => e.title).join(','), 'Multi-day');
+  assert.equal(idx.get('2026-12-19'), undefined);
 });

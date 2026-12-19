@@ -143,6 +143,7 @@ export class Notch {
   private media?: Media;
   private readonly demo: Media;
   private hud?: Hud;
+  private hudQueue: Hud[] = [];
   private focus = '';
   private tab: Tab | null = null;
   private debug: Debug = 'live';
@@ -261,6 +262,7 @@ export class Notch {
       resize,
       prefs,
       edit,
+      () => this.power.peripherals,
     );
     this.empty.add_child(row(icon('audio-x-generic-symbolic', 18), label('Nothing playing', 'mirai-title')));
     this.empty.add_child(label('Start music or a podcast to control it here.', 'mirai-muted', true));
@@ -344,7 +346,7 @@ export class Notch {
   private showSystem(h: Hud) {
     const key = h.kind === 'notification' ? 'banners' : h.kind;
     if (!this.settings.get_boolean('notify-' + key)) return false;
-    if (h.activate) this.planner.record(h.title, h.detail);
+    if (h.activate) this.planner.record(h.title, h.detail, {app: h.app, icon: h.icon, activate: h.activate});
     return this.flash(h);
   }
 
@@ -452,7 +454,7 @@ export class Notch {
         return Clutter.EVENT_STOP;
       if (
         type === Clutter.EventType.KEY_PRESS &&
-        this.hovered &&
+        (this.hovered || (global.stage.key_focus && this.actor.contains(global.stage.key_focus))) &&
         !this.grab &&
         !(global.stage.key_focus instanceof Clutter.Text) &&
         !(global.stage.key_focus && this.body.contains(global.stage.key_focus))
@@ -664,16 +666,16 @@ export class Notch {
       if (this.hidden || this.locked) return;
       const page = pageFor(target);
       if (this.tab === page && (page !== 'hub' || target === 'hub')) this.close();
-      else this.open(target);
+      else this.open(target, true, true);
     };
     this.binding('mirai-ask', enabled('ask'), () => {
-      if (!this.hidden && !this.locked) this.open('ask');
+      if (!this.hidden && !this.locked) this.open('ask', true, true);
     });
     this.binding('mirai-ocr', enabled('ocr'), () => this.startOcr());
     this.binding('mirai-toggle', true, () => {
       if (this.hidden || this.locked) return;
       if (this.tab) this.close();
-      else this.open();
+      else this.open(undefined, true, true);
     });
     this.binding('mirai-clipboard', enabled('shelf') && enabled('clipboard'), () => {
       if (this.hidden || this.locked) return;
@@ -734,6 +736,7 @@ export class Notch {
         () => {
           if (this.hud?.activate) this.clearHud();
         },
+        () => this.settings.get_string('muted-apps'),
       );
       this.system.start();
     } else if (!enabled('hud') && this.system) {
@@ -748,6 +751,7 @@ export class Notch {
       this.life.cancel('hover-watch');
       this.life.cancel('hud');
       this.hud = undefined;
+      this.hudQueue = [];
       this.currentReminder = undefined;
       this.tab = null;
       this.pinned = false;
@@ -796,6 +800,7 @@ export class Notch {
         this.bar.hide();
         this.system?.releaseBanner();
         this.hud = undefined;
+        this.hudQueue = [];
         this.currentReminder = undefined;
         if (!nativeBanner || !this.pinned) {
           this.tab = null;
@@ -807,9 +812,10 @@ export class Notch {
     if (!hide) this.presentReminder();
   }
 
-  private open(target?: Destination, pin = true) {
+  private open(target?: Destination, pin = true, viaKeyboard = false) {
     this.life.cancel('hover');
     this.life.cancel('hover-watch');
+    this.life.cancel('focus-tab');
     this.pinned = pin;
     this.life.cancel('hud');
     this.hud = undefined;
@@ -830,6 +836,13 @@ export class Notch {
     if (this.tab === 'shelf') this.pinned = true;
     this.render();
     if (pin && this.tab === 'ask' && this.available('ask')) this.edit(this.ask.input);
+    else if (viaKeyboard && this.tab && this.tab !== 'ask' && this.tab !== 'shelf') {
+      const btn = this.navigation.buttons.get(this.tab);
+      if (btn)
+        this.life.after('focus-tab', 35, () => {
+          if (btn.mapped && this.tab) btn.grab_key_focus();
+        });
+    }
     if (!this.pinned) {
       this.syncHover();
       this.watchHover();
@@ -849,7 +862,14 @@ export class Notch {
 
   private flash(h: Hud) {
     if (this.hidden || this.debug !== 'live' || this.tab || this.life.closed || this.locked) return false;
-    if (this.hud?.activate || this.hud?.action) return false;
+    if (this.hud?.activate || this.hud?.action) {
+      if (h.kind === 'notification' && !h.activate && !this.hud.activate) {
+        const key = h.title + '\0' + h.detail;
+        if (this.hudQueue.length < 6 && !this.hudQueue.some((q) => q.title + '\0' + q.detail === key))
+          this.hudQueue.push(h);
+      }
+      return false;
+    }
     this.life.cancel('hover');
     this.life.cancel('hover-watch');
     this.life.cancel('hud');
@@ -870,6 +890,10 @@ export class Notch {
     this.currentReminder = undefined;
     if (!this.life.closed) {
       this.render();
+      if (!this.tab && !this.hidden && !this.hud && this.hudQueue.length) {
+        const next = this.hudQueue.shift()!;
+        if (this.flash(next)) return;
+      }
       this.presentReminder();
     }
   }

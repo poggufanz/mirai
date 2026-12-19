@@ -192,6 +192,9 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   ])
     hudRows.push(toggle(hud, 'notify-' + id, label));
   hudRows.push(spin(hud, 'hud-duration', 'Indicator duration (ms)', 600, 8000, 100));
+  const mutedApps = new Adw.EntryRow({title: 'Ignore apps (comma-separated)'});
+  bind('muted-apps', mutedApps, 'text', hud);
+  hudRows.push(mutedApps);
   couple('enable-hud', hudRows);
   const releases = group(
     main,

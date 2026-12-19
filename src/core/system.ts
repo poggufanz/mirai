@@ -7,13 +7,21 @@ import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 import {Urgency, type Notification} from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {Lifetime} from './lifetime';
-import {batteryEvent, type Power, type HudKind} from './state';
+import {
+  batteryEvent,
+  isAppMuted,
+  peripheralIcon,
+  type HudKind,
+  type PeripheralBattery,
+  type Power,
+} from './state';
 
 export type Hud = {
   kind: HudKind;
   icon: string;
   title: string;
   detail: string;
+  app?: string;
   level?: number;
   activate?: () => void;
   action?: () => void;
@@ -49,6 +57,7 @@ export class SystemController {
   constructor(
     private show: (hud: Hud) => boolean,
     private dismiss: () => void,
+    private mutedApps: () => string = () => '',
   ) {}
 
   start() {
@@ -104,10 +113,22 @@ export class SystemController {
         const n = tray._notification;
         if (!n || n.urgency === Urgency.CRITICAL || n.actions.length || n.source?.policy.forceExpanded)
           return;
+        const app = n.source?.title || '';
+        const title = n.title ?? '';
+        if (isAppMuted(app, title, this.mutedApps())) return;
+        const notifIcon = (n as Notification & {iconName?: string | null}).iconName;
+        const sourceIcon = (n.source as {iconName?: string | null; icon?: Gio.Icon | null} | null);
+        const icon =
+          (typeof notifIcon === 'string' && notifIcon) ||
+          (n.gicon instanceof Gio.ThemedIcon ? n.gicon.get_names()[0] : '') ||
+          (typeof sourceIcon?.iconName === 'string' && sourceIcon.iconName) ||
+          (sourceIcon?.icon instanceof Gio.ThemedIcon ? sourceIcon.icon.get_names()[0] : '') ||
+          'mail-unread-symbolic';
         const preview: Hud = {
           kind: 'notification',
-          icon: 'mail-unread-symbolic',
-          title: n.title ?? '',
+          icon,
+          app: app || title,
+          title,
           detail: (n.body ?? '').replace(/<[^>]+>/g, ''),
           activate: () => {
             if (tray._notification === n) n.activate();
@@ -185,12 +206,148 @@ export class SystemController {
 
 export class PowerMonitor {
   private scope = new Lifetime();
+  private peripheralProxies = new Map<string, Lifetime>();
+  private peripheralMap = new Map<string, PeripheralBattery>();
   power?: Power;
+  peripherals: PeripheralBattery[] = [];
 
   constructor(
     private show: (hud: Hud) => void,
     private changed: () => void,
   ) {}
+
+  private publishPeripherals() {
+    this.peripherals = [...this.peripheralMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+    this.changed();
+  }
+
+  private watchPeripheral(path: string, cancel: Gio.Cancellable, announce: boolean) {
+    if (
+      this.scope.closed ||
+      this.peripheralProxies.has(path) ||
+      path.endsWith('/DisplayDevice') ||
+      path.includes('/line_power_')
+    )
+      return;
+    const deviceScope = new Lifetime();
+    this.peripheralProxies.set(path, deviceScope);
+    Gio.DBusProxy.new_for_bus(
+      Gio.BusType.SYSTEM,
+      Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+      null,
+      'org.freedesktop.UPower',
+      path,
+      'org.freedesktop.UPower.Device',
+      cancel,
+      (_source, result) => {
+        let proxy: Gio.DBusProxy;
+        try {
+          proxy = Gio.DBusProxy.new_for_bus_finish(result);
+        } catch {
+          this.peripheralProxies.delete(path);
+          return;
+        }
+        if (this.scope.closed || deviceScope.closed) return;
+        let announced = !announce;
+        const read = () => {
+          const val = (key: string) => proxy.get_cached_property(key)?.deepUnpack();
+          const type = Number(val('Type') ?? 0);
+          const present = Boolean(val('IsPresent'));
+          const powerSupply = Boolean(val('PowerSupply'));
+          const pct = Number(val('Percentage'));
+          if (powerSupply || !present || type < 5 || !Number.isFinite(pct)) {
+            if (this.peripheralMap.delete(path)) this.publishPeripherals();
+            return;
+          }
+          const percent = Math.round(pct);
+          const state = Number(val('State') ?? 0);
+          const name = String(val('Model') || val('NativePath') || 'Bluetooth device').slice(0, 64);
+          const icon = peripheralIcon(type);
+          const prev = this.peripheralMap.get(path);
+          this.peripheralMap.set(path, {path, name, icon, percent, state});
+          if (!prev || prev.percent !== percent || prev.state !== state || prev.name !== name)
+            this.publishPeripherals();
+          if (!announced) {
+            announced = true;
+            this.show({
+              kind: 'battery',
+              icon,
+              title: name,
+              detail: percent + '%',
+              level: percent / 100,
+            });
+          } else if (prev && [20, 10].some((n) => prev.percent > n && percent <= n)) {
+            this.show({
+              kind: 'battery',
+              icon,
+              title: name + ' low',
+              detail: percent + '%',
+              level: percent / 100,
+            });
+          }
+        };
+        read();
+        deviceScope.signal(proxy, proxy.connect('g-properties-changed', read));
+      },
+    );
+  }
+
+  private watchUPowerDevices(cancel: Gio.Cancellable) {
+    Gio.DBusProxy.new_for_bus(
+      Gio.BusType.SYSTEM,
+      Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+      null,
+      'org.freedesktop.UPower',
+      '/org/freedesktop/UPower',
+      'org.freedesktop.UPower',
+      cancel,
+      (_source, result) => {
+        let upower: Gio.DBusProxy;
+        try {
+          upower = Gio.DBusProxy.new_for_bus_finish(result);
+        } catch {
+          return;
+        }
+        if (this.scope.closed) return;
+        this.scope.signal(
+          upower,
+          upower.connect('g-signal', (_proxy, _sender, signal, params) => {
+            if (this.scope.closed || !params) return;
+            try {
+              const [objPath] = params.deepUnpack<[string]>();
+              if (!objPath) return;
+              if (signal === 'DeviceAdded') {
+                this.watchPeripheral(objPath, cancel, true);
+              } else if (signal === 'DeviceRemoved') {
+                this.peripheralProxies.get(objPath)?.close();
+                this.peripheralProxies.delete(objPath);
+                if (this.peripheralMap.delete(objPath)) this.publishPeripherals();
+              }
+            } catch {
+              /* ignore unexpected UPower signal payload */
+            }
+          }),
+        );
+        upower.call(
+          'EnumerateDevices',
+          null,
+          Gio.DBusCallFlags.NONE,
+          2000,
+          cancel,
+          (_obj, res) => {
+            try {
+              const reply = upower.call_finish(res);
+              const [paths] = reply.deepUnpack<[string[]]>();
+              if (!this.scope.closed && Array.isArray(paths))
+                for (const p of paths) this.watchPeripheral(p, cancel, false);
+            } catch {
+              /* UPower unavailable in headless session */
+            }
+          },
+        );
+      },
+    );
+  }
 
   start() {
     const cancel = new Gio.Cancellable();
@@ -249,9 +406,14 @@ export class PowerMonitor {
         this.scope.signal(proxy, proxy.connect('g-properties-changed', read));
       },
     );
+    this.watchUPowerDevices(cancel);
   }
 
   stop() {
+    for (const devScope of this.peripheralProxies.values()) devScope.close();
+    this.peripheralProxies.clear();
+    this.peripheralMap.clear();
+    this.peripherals = [];
     this.scope.close();
   }
 }

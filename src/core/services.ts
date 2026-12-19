@@ -117,20 +117,63 @@ export class Services {
       void this.web.run(
         'lyrics',
         async (cancel) => {
-          const url = 'https://lrclib.net/api/search?track_name=' + title + '&artist_name=' + artist;
           type Match = {
             duration: number;
             syncedLyrics?: string;
             plainLyrics?: string;
             instrumental?: boolean;
           };
-          const data = JSON.parse(await this.web.get(url, cancel, {maxBytes: 2 * 1024 * 1024})) as Match[];
-          if (!Array.isArray(data)) throw new WebError('Lyrics unavailable.');
-          const matches = data
-            .filter((match) => !duration || Math.abs(match.duration - duration) <= 6)
-            .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration));
-          const match =
-            matches.find((m) => typeof m.syncedLyrics === 'string' && m.syncedLyrics) ?? matches[0];
+          const pickMatch = (data: unknown): {match?: Match; fromArray: boolean} => {
+            if (Array.isArray(data)) {
+              const matches = (data as Match[])
+                .filter((match) => !duration || Math.abs(match.duration - duration) <= 6)
+                .sort((a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration));
+              return {
+                match: matches.find((m) => typeof m.syncedLyrics === 'string' && m.syncedLyrics) ?? matches[0],
+                fromArray: true,
+              };
+            }
+            if (data && typeof data === 'object') return {match: data as Match, fromArray: false};
+            throw new WebError('Lyrics unavailable.');
+          };
+          let exact: Match | undefined;
+          if (duration > 0) {
+            try {
+              const exactUrl =
+                'https://lrclib.net/api/get?track_name=' +
+                title +
+                '&artist_name=' +
+                artist +
+                '&duration=' +
+                duration;
+              const got = pickMatch(JSON.parse(await this.web.get(exactUrl, cancel, {maxBytes: 256 * 1024})));
+              if (got.fromArray || (typeof got.match?.syncedLyrics === 'string' && got.match.syncedLyrics)) {
+                return {
+                  lines: parseLyrics(got.match?.syncedLyrics ?? ''),
+                  plain: got.match?.plainLyrics?.slice(0, 12000),
+                  instrumental: got.match?.instrumental,
+                };
+              }
+              exact = got.match;
+            } catch (error) {
+              if (cancel.is_cancelled()) throw error;
+              // Fall back to /api/search if /api/get returns 404 or fails.
+            }
+          }
+          const url = 'https://lrclib.net/api/search?track_name=' + title + '&artist_name=' + artist;
+          let match = exact;
+          try {
+            const searched = pickMatch(
+              JSON.parse(await this.web.get(url, cancel, {maxBytes: 1024 * 1024})),
+            );
+            if (
+              (typeof searched.match?.syncedLyrics === 'string' && searched.match.syncedLyrics) ||
+              !match
+            )
+              match = searched.match;
+          } catch (error) {
+            if (!match) throw error;
+          }
           return {
             lines: parseLyrics(match?.syncedLyrics ?? ''),
             plain: match?.plainLyrics?.slice(0, 12000),

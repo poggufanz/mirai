@@ -31,6 +31,36 @@ export function view(s: {
 }
 
 export type Power = {state: number; percent: number; seconds?: number};
+export type PeripheralBattery = {path: string; name: string; icon: string; percent: number; state: number};
+export function peripheralIcon(type: number) {
+  switch (type) {
+    case 5:
+      return 'input-mouse-symbolic';
+    case 6:
+      return 'input-keyboard-symbolic';
+    case 11:
+      return 'input-gaming-symbolic';
+    case 12:
+      return 'input-tablet-symbolic';
+    case 17:
+    case 18:
+    case 19:
+    case 20:
+      return 'audio-headphones-symbolic';
+    default:
+      return 'bluetooth-active-symbolic';
+  }
+}
+export function isAppMuted(appName: string, title: string, mutedList: string) {
+  const tokens = mutedList
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!tokens.length) return false;
+  const app = appName.toLowerCase();
+  const heading = title.toLowerCase();
+  return tokens.some((token) => (app && app.includes(token)) || (heading && heading.includes(token)));
+}
 export function batteryEvent(prev: Power | undefined, now: Power) {
   return (
     !!prev &&

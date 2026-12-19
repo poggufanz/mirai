@@ -111,7 +111,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.7 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.8 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private ephemeral = new Set<Soup.Session>();
   private running = new Map<string, Gio.Cancellable>();
@@ -178,7 +178,7 @@ export class Web {
         remote_connectable: pinned,
         timeout: 25,
         idle_timeout: 5,
-        user_agent: 'Mirai/2.7 (GNOME Shell; https://github.com/poggufanz/mirai)',
+        user_agent: 'Mirai/2.8 (GNOME Shell; https://github.com/poggufanz/mirai)',
       });
       this.ephemeral.add(activeSession);
       isEphemeral = true;

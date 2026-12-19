@@ -96,6 +96,27 @@ export function onDay(event: CalendarEvent, date: Date) {
   );
 }
 
+export function indexEventsByDay(events: CalendarEvent[]): Map<string, CalendarEvent[]> {
+  const map = new Map<string, CalendarEvent[]>();
+  for (const e of events) {
+    if (!Number.isFinite(e.start) || !Number.isFinite(e.end)) continue;
+    const evEnd = Math.max(e.end, e.start + 1);
+    const cur = new Date(e.start);
+    cur.setHours(12, 0, 0, 0);
+    for (let i = 0; i < 366; i++) {
+      if (onDay(e, cur)) {
+        const key = day(cur);
+        const bucket = map.get(key);
+        if (bucket) bucket.push(e);
+        else map.set(key, [e]);
+      }
+      cur.setDate(cur.getDate() + 1);
+      if (cur.getTime() - 43200000 >= evEnd) break;
+    }
+  }
+  return map;
+}
+
 export function sortedTasks(tasks: Task[], date: string, manual: boolean) {
   const items = tasks.filter((task) => task.date === date);
   if (!manual) items.sort((a, b) => (a.start || '24:00').localeCompare(b.start || '24:00'));
