@@ -26,6 +26,7 @@ export class Services {
   private calendarAttempt = 0;
   private calendarValidator: HttpCache = {};
   private lyricCache = new Map<string, {lines: Lyric[]; status: string}>();
+  private offsetCache = new Map<string, number>();
   private lastMedia?: Media;
   private song = '';
   private position = 0;
@@ -40,6 +41,16 @@ export class Services {
     this.lyricOffset =
       delta === 0 ? 0 : Math.max(-15, Math.min(15, Math.round((this.lyricOffset + delta) * 10) / 10));
     this.lyrics.offset = this.lyricOffset;
+    if (this.song) {
+      this.offsetCache.delete(this.song);
+      if (this.lyricOffset !== 0) {
+        this.offsetCache.set(this.song, this.lyricOffset);
+        if (this.offsetCache.size > 64) {
+          const oldest = this.offsetCache.keys().next().value;
+          if (oldest !== undefined) this.offsetCache.delete(oldest);
+        }
+      }
+    }
     this.advance();
     this.changed();
   }
@@ -84,10 +95,10 @@ export class Services {
         : '';
     if (key === this.song) return this.advance();
     this.song = key;
-    this.lyricOffset = 0;
+    this.lyricOffset = key ? (this.offsetCache.get(key) ?? 0) : 0;
     this.web.cancel('lyrics');
     this.life.cancel('lyrics');
-    this.lyrics = empty();
+    this.lyrics = {...empty(), offset: this.lyricOffset};
     if (!media || !key) return true;
     const cached = this.lyricCache.get(key);
     if (cached) {

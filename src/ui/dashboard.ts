@@ -6,12 +6,14 @@ import {
   clock,
   day,
   daysBetween,
+  decodeNotes,
   moon,
   onDay,
   parseDate,
   shift,
   sortedTasks,
 } from '../core/agenda';
+import {Lifetime} from '../core/lifetime';
 import {isLightAppearance, normalizeAppearance} from '../core/surface';
 import {pop, slideIn} from './compat';
 import {clamp} from '../core/format';
@@ -26,6 +28,7 @@ import {
   action,
   button,
   center,
+  copy,
   entry,
   icon,
   iconButton,
@@ -52,6 +55,8 @@ export class Dashboard {
   private editing = false;
   private section?: HubSection;
   private lastWater?: number;
+  private noteLife = new Lifetime();
+  private flushNote?: () => void;
 
   constructor(
     private planner: Planner,
@@ -81,15 +86,19 @@ export class Dashboard {
 
   escape() {
     if (!this.editing) return false;
+    this.flushNote?.();
     this.focus();
     this.show('today');
     return true;
   }
 
   show(section?: HubSection) {
+    if (this.editing) this.flushNote?.();
     const previous = this.section;
     const hadDetail = !!this.detail;
     this.editing = false;
+    this.noteLife.cancel('autosave');
+    this.flushNote = undefined;
     this.section = section;
     this.detail = undefined;
     this.draw();
@@ -346,6 +355,9 @@ export class Dashboard {
     const list = stack('mirai-list');
     const note = this.planner.settings.get_string('note');
     if (note) list.add_child(label(note, 'mirai-note', true));
+    for (const extra of decodeNotes(this.planner.settings.get_string('notes'))) {
+      if (extra.text) list.add_child(label(extra.text, 'mirai-note', true));
+    }
     list.add_child(label('Next seven days', 'mirai-muted'));
     const events = this.planner.events.filter((item) => item.end >= +now && item.start < +end);
     const open = showTasks
@@ -387,35 +399,106 @@ export class Dashboard {
     this.detailView.add_child(scrollable(list, 264));
   }
 
-  private note() {
+  private note(index = 0) {
+    if (this.editing) this.flushNote?.();
     this.show('today');
     this.editing = true;
     const s = this.planner.settings;
+    const extras = decodeNotes(s.get_string('notes'));
+    const safeIndex = index > 0 && index <= extras.length ? index : 0;
+    const initial = safeIndex === 0 ? s.get_string('note') : extras[safeIndex - 1].text;
     this.detailView.destroy_all_children();
-    const editor = entry('Write a note', s.get_string('note'), 3000);
+    const editor = entry('Write a note', initial, 3000);
     editor.clutter_text.set_single_line_mode(false);
     editor.clutter_text.set_line_wrap(true);
     editor.add_style_class_name('mirai-note-editor');
+    const persist = () => {
+      const value = editor.text.trim();
+      if (safeIndex === 0) {
+        if (s.get_string('note') !== value) s.set_string('note', value);
+      } else {
+        const next = decodeNotes(s.get_string('notes'));
+        const item = next[safeIndex - 1];
+        if (item && item.text !== value) {
+          item.text = value;
+          item.updated = Date.now();
+          s.set_string('notes', JSON.stringify(next));
+        }
+      }
+    };
+    this.flushNote = persist;
+    editor.clutter_text.connect('text-changed', () => {
+      this.noteLife.after('autosave', 400, persist);
+    });
     const close = () => {
+      this.noteLife.cancel('autosave');
+      persist();
+      this.flushNote = undefined;
       this.focus();
       this.show('today');
     };
-    this.detailView.add_child(
-      row(
-        label('Quick note', 'mirai-title'),
-        space(),
-        action('Cancel', close),
-        action(
-          'Save',
-          () => {
-            s.set_string('note', editor.text.trim());
-            close();
-          },
-          'mirai-primary',
-        ),
-      ),
+    const header = row(
+      label('Quick note', 'mirai-title'),
+      space(),
+      iconButton('Copy note', 'edit-copy-symbolic', () => copy(editor.text), 'mirai-small'),
     );
+    if (extras.length < 19) {
+      header.add_child(
+        action(
+          '+ New',
+          () => {
+            this.noteLife.cancel('autosave');
+            persist();
+            const next = decodeNotes(s.get_string('notes'));
+            next.push({id: String(Date.now()), text: '', updated: Date.now()});
+            s.set_string('notes', JSON.stringify(next));
+            this.note(next.length);
+          },
+          'mirai-chip',
+        ),
+      );
+    }
+    if (safeIndex > 0) {
+      header.add_child(
+        iconButton(
+          'Delete note',
+          'user-trash-symbolic',
+          () => {
+            this.noteLife.cancel('autosave');
+            this.flushNote = undefined;
+            const next = decodeNotes(s.get_string('notes'));
+            next.splice(safeIndex - 1, 1);
+            s.set_string('notes', JSON.stringify(next));
+            this.note(0);
+          },
+          'mirai-small',
+        ),
+      );
+    }
+    header.add_child(action('Save', close, 'mirai-primary'));
+    this.detailView.add_child(header);
     this.detailView.add_child(editor);
+    if (extras.length > 0) {
+      const tabs = row();
+      tabs.add_style_class_name('mirai-note-tabs');
+      const allLabels = [s.get_string('note'), ...extras.map((n) => n.text)];
+      for (let i = 0; i < allLabels.length; i++) {
+        const title = (allLabels[i].replace(/\s+/g, ' ').trim() || (i === 0 ? 'Main note' : 'Note ' + (i + 1))).slice(
+          0,
+          16,
+        );
+        const tab = action(title, () => this.note(i), i === safeIndex ? 'mirai-chip mirai-primary' : 'mirai-chip');
+        tabs.add_child(tab);
+      }
+      const tabScroll = new St.ScrollView({
+        hscrollbar_policy: St.PolicyType.AUTOMATIC,
+        vscrollbar_policy: St.PolicyType.NEVER,
+        overlay_scrollbars: true,
+        x_expand: true,
+      });
+      tabScroll.set_child(tabs);
+      this.detailView.add_child(tabScroll);
+    }
     this.resize();
     this.focus(editor);
   }
@@ -541,5 +624,11 @@ export class Dashboard {
     );
     footer.add_style_class_name('mirai-location');
     this.prayerCard.add_child(footer);
+  }
+
+  destroy() {
+    this.flushNote?.();
+    this.flushNote = undefined;
+    this.noteLife.close();
   }
 }

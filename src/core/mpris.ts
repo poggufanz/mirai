@@ -56,17 +56,20 @@ export class MprisController {
   private order = 0;
   private choice?: string;
   private tracking = false;
+  private fastClock = true;
 
-  setTracking(active: boolean) {
-    if (this.tracking === active) return;
+  setTracking(active: boolean, fast = true) {
+    if (this.tracking === active && this.fastClock === fast) return;
+    const wasTracking = this.tracking;
     this.tracking = active;
+    this.fastClock = fast;
     if (!active) {
       this.scope.cancel('clock');
       return;
     }
     if (this.active?.playing) {
       this.publish();
-      void this.refresh(this.active);
+      if (!wasTracking) void this.refresh(this.active);
     }
   }
 
@@ -329,7 +332,7 @@ export class MprisController {
     this.changed(p?.data ? {...p.data, position: this.position(p)} : undefined);
     this.scope.cancel('clock');
     if (this.tracking && p?.playing)
-      this.scope.after('clock', 100, () => {
+      this.scope.after('clock', this.fastClock ? 100 : 500, () => {
         if (now() - p.stamp >= 12) void this.refresh(p);
         else this.publish();
       });

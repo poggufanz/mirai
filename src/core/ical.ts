@@ -124,13 +124,20 @@ export function parseCalendar(raw: string, from: number, until: number) {
       group.push(event);
       overrides.set(event.uid, group);
     }
+  const linkCache = new WeakMap<Event, string | undefined>();
+  const meetingLink = (event: Event) => {
+    if (linkCache.has(event)) return linkCache.get(event);
+    const link = extractMeetingLink(event);
+    linkCache.set(event, link);
+    return link;
+  };
   const cancelled = (e: Event) => e.component.getFirstPropertyValue('status') === 'CANCELLED';
   const add = (event: Event, startDate: Time, endDate: Time) => {
     if (cancelled(event)) return false;
     const start = instant(startDate, event);
     const end = Math.max(start, instant(endDate, event));
     if (Number.isFinite(start) && Number.isFinite(end) && end >= from && start < until) {
-      const link = extractMeetingLink(event);
+      const link = meetingLink(event);
       results.push({
         title: (event.summary || 'Calendar event').slice(0, 320),
         start,

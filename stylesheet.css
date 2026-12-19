@@ -72,6 +72,12 @@
 .mirai-panel-lyric-clip {
   max-width: 150px;
 }
+.mirai-panel-lyric-clip.mirai-lyric-expand {
+  max-width: 380px;
+}
+.mirai-drop-hover {
+  box-shadow: inset 0 -2px 0 0 #9ce6cf;
+}
 .mirai-panel-lyric {
   color: #9ce6cf;
   font-size: 12px;
@@ -306,7 +312,7 @@
   spacing: 12px;
 }
 .mirai-transport-extra {
-  padding: 6px;
+  padding: 4px;
 }
 .mirai-play {
   border-radius: 20px;
@@ -547,11 +553,27 @@
   background-color: rgba(255, 255, 255, 0.14);
 }
 .mirai-split-transport {
-  spacing: 10px;
+  spacing: 4px;
 }
 .mirai-split-transport .mirai-play {
   border-radius: 18px;
   padding: 8px;
+}
+.mirai-output-row {
+  spacing: 4px;
+}
+.mirai-output-btn {
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.mirai-output-list {
+  spacing: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+.mirai-note-tabs {
+  spacing: 6px;
 }
 
 /* Task semantic colors (dark themes use soft pastels) */
@@ -754,6 +776,12 @@
 .mirai-notch.mirai-light .mirai-lyric-offset:hover {
   color: #08182e;
   background-color: rgba(23, 96, 189, 0.16);
+}
+#mirai-date-bar.mirai-light.mirai-drop-hover {
+  box-shadow: inset 0 -2px 0 0 #1760bd;
+}
+.mirai-notch.mirai-light .mirai-output-list {
+  background-color: rgba(18, 60, 120, 0.08);
 }
 .mirai-notch.mirai-light .mirai-seek,
 .mirai-notch.mirai-light .mirai-level,

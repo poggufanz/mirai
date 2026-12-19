@@ -8,7 +8,7 @@ import Pango from 'gi://Pango';
 import {address} from '../core/channel';
 import {drawerWidth, fallbackTint, paint, trayHeight} from '../core/surface';
 import {
-  filterHistory,
+  filterHistoryResult,
   mergeFiles,
   remember,
   removeFile,
@@ -33,8 +33,33 @@ let pinned = new Set<string>(initial.pinned ?? []);
 let paused = !!initial.paused;
 let showingHistory = Boolean(initial.showHistory && enabled);
 let searchQuery = '';
+let searchTimer = 0;
+let copiedUntil = 0;
+let copiedTimer = 0;
+let copiedText = 'Copied';
+let lastReportedView: 'shelf' | 'history' | undefined;
 let selected = new Set<string>();
 let anchor = '';
+
+function flashCopied(text = 'Copied') {
+  copiedText = text;
+  copiedUntil = Date.now() + 1800;
+  caption.label = text;
+  if (copiedTimer) GLib.Source.remove(copiedTimer);
+  copiedTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1850, () => {
+    copiedTimer = 0;
+    copiedUntil = 0;
+    draw();
+    return GLib.SOURCE_REMOVE;
+  });
+}
+
+function clearSearchTimer() {
+  if (searchTimer) {
+    GLib.Source.remove(searchTimer);
+    searchTimer = 0;
+  }
+}
 
 Gtk.init();
 const loop = new GLib.MainLoop(null, false);
@@ -217,6 +242,11 @@ function showText(text: string) {
 }
 
 function draw() {
+  const viewName = showingHistory ? 'history' : 'shelf';
+  if (viewName !== lastReportedView) {
+    lastReportedView = viewName;
+    send({view: viewName});
+  }
   switcher.visible = enabled;
   switcher.label = showingHistory ? 'Shelf' : 'Clipboard';
   pauseBtn.visible = enabled && showingHistory;
@@ -229,18 +259,29 @@ function draw() {
   clear.label = selected.size ? 'Remove (' + selected.size + ')' : 'Clear';
   const unpinnedCount = history.filter((item) => !pinned.has(item)).length;
   clear.sensitive = (showingHistory ? unpinnedCount : texts.length + files.length) > 0;
-  const filteredHistory = showingHistory ? filterHistory(history, searchQuery) : [];
-  caption.label = showingHistory
-    ? paused
-      ? 'Paused · ' + history.length
-      : searchQuery.trim()
-        ? 'Matches · ' + filteredHistory.length + '/' + history.length
-        : 'Recent text · ' + history.length
-    : selected.size
-      ? 'Drag to copy'
-      : files.length
-        ? files.length + (files.length === 1 ? ' file' : ' files') + ' · Drag to copy'
-        : 'Drop files or text';
+  const filtered = showingHistory
+    ? filterHistoryResult(history, searchQuery)
+    : {items: [] as string[], invalidRegex: false};
+  const filteredHistory = filtered.items;
+  const hasQuery = !!searchQuery.trim();
+  caption.label =
+    Date.now() < copiedUntil
+      ? copiedText
+      : showingHistory
+        ? filtered.invalidRegex
+          ? 'Invalid regex · ' + filteredHistory.length + '/' + history.length
+          : paused && hasQuery
+            ? 'Paused · ' + filteredHistory.length + '/' + history.length
+            : paused
+              ? 'Paused · ' + history.length
+              : hasQuery
+                ? 'Matches · ' + filteredHistory.length + '/' + history.length
+                : 'Recent text · ' + history.length
+        : selected.size
+          ? 'Drag to copy'
+          : files.length
+            ? files.length + (files.length === 1 ? ' file' : ' files') + ' · Drag to copy'
+            : 'Drop files or text';
   while (list.get_first_child()) list.remove(list.get_first_child()!);
   const items = showingHistory ? filteredHistory : texts;
   if (!items.length && (showingHistory || !files.length)) {
@@ -339,7 +380,7 @@ function card(value: string, file: boolean) {
     pathBtn.connect('clicked', () => {
       const path = local?.get_path() ?? value;
       send({copy: path});
-      caption.label = 'Path copied';
+      flashCopied('Path copied');
     });
     row.append(openBtn);
     row.append(pathBtn);
@@ -388,7 +429,7 @@ function card(value: string, file: boolean) {
       draw();
     } else {
       send({copy: value});
-      caption.label = 'Copied';
+      flashCopied('Copied');
     }
   });
   const drag = new Gtk.DragSource({actions: Gdk.DragAction.COPY});
@@ -416,6 +457,7 @@ multi.connect('toggled', () => {
 switcher.connect('clicked', () => {
   resetSelection();
   showingHistory = !showingHistory;
+  clearSearchTimer();
   if (!showingHistory) {
     searchQuery = '';
     search.text = '';
@@ -431,8 +473,13 @@ pauseBtn.connect('toggled', () => {
   }
 });
 search.connect('changed', () => {
-  searchQuery = search.text;
-  draw();
+  clearSearchTimer();
+  searchTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+    searchTimer = 0;
+    searchQuery = search.text;
+    draw();
+    return GLib.SOURCE_REMOVE;
+  });
 });
 undoClear.connect('clicked', () => {
   if (!clearedState) return;
@@ -499,6 +546,12 @@ win.connect('close-request', () => {
 });
 
 function shutdown() {
+  clearSearchTimer();
+  clearUndo();
+  if (copiedTimer) {
+    GLib.Source.remove(copiedTimer);
+    copiedTimer = 0;
+  }
   win.destroy();
   loop.quit();
 }

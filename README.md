@@ -37,7 +37,7 @@ gnome-extensions info mirai@local
 gnome-extensions prefs mirai@local
 ```
 
-GNOME lists **Mirai 2.6.2** as extension version **12**. The extension ID is `mirai@local`. Enabled extensions load automatically at sign-in. If your installation links to a local `dist/` directory, follow the [developer guide](HANDOFF.md) to keep that link intact.
+GNOME lists **Mirai 2.7.0** as extension version **13**. The extension ID is `mirai@local`. Enabled extensions load automatically at sign-in. If your installation links to a local `dist/` directory, follow the [developer guide](HANDOFF.md) to keep that link intact.
 
 ### Move from an earlier extension ID
 
@@ -71,7 +71,7 @@ OCR defaults to `eng`. With both language packs installed, enter `eng+ind` under
 
 ### Updates
 
-Open **Notch → Mirai 2.6.2 → Releases** for the latest download. **Check** and optional update alerts check GitHub releases automatically (using the signed-in GitHub CLI when available, or GitHub’s public releases API). With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
+Open **Notch → Mirai 2.7.0 → Releases** for the latest download. **Check** and optional update alerts check GitHub releases automatically (using the signed-in GitHub CLI when available, or GitHub’s public releases API). With alerts enabled, Mirai checks the release number at startup and once a day. You choose when to download and install updates.
 
 ## Controls
 
@@ -95,8 +95,8 @@ Change the global shortcuts under **Services** (Toggle drawer, Ask Mirai, Smart 
 
 ![Media, Hub, Calendar, Shelf and OCR, Mirai AI and expanded Prayer on Fedora](docs/activities.png)
 
-1. **Media** follows the active MPRIS player. Click the artwork to switch sources. Control playback, position, ±15s seek, shuffle, repeat and volume. Synchronized lyrics highlight the current line between the previous and next lines, with an optional side-by-side lyrics layout and smooth marquee scrolling for long titles under **Activities → Media and shelf**. Click the lyrics to wrap long lines.
-2. **Hub** puts Focus and Water side by side. Start, pause or skip a Pomodoro session, log a drink or undo the last one. Open **Prayer** for the solar arc, six local times and Qibla direction. Open **Today** for a seven-day agenda, a personal note and up to 20 recent notifications.
+1. **Media** follows the active MPRIS player. Click the artwork to switch sources. Control playback, position, ±15s seek, shuffle, repeat, lyric timing offsets (`−0.5s / Sync / +0.5s`), volume, and an inline audio output switcher (when multiple outputs are available) in both single-column and side-by-side layouts. Synchronized lyrics highlight the current line between the previous and next lines, with scroll or expand-to-fit top-bar display under **Activities → Media and shelf**. Click the lyrics to wrap long lines.
+2. **Hub** puts Focus and Water side by side. Start, pause or skip a Pomodoro session with optional Do Not Disturb, phase completion chime, and 7-day focus stats, log a drink or undo the last one. Open **Prayer** for the solar arc, six local times and Qibla direction. Open **Today** for a seven-day agenda, multiple autosaving quick notes, and up to 20 recent notifications.
 3. **Calendar** switches between **Week** and **Month**. Click the month name to return to today. Tasks support start and end times, color, manual or automatic ordering, reminders and a ten-minute snooze. Google Calendar events are read-only and show a one-click **Join** button for verified meeting links (Google Meet, Zoom, Teams, Webex, Jitsi, Discord).
 4. **Shelf & OCR** holds up to 32 local file references and 32 text cards. Drag files onto the top bar notch to open the Shelf automatically, double-click or click Open/Copy path on staged files, and use Select, Ctrl or Shift to multi-select. Removing a card leaves the original file untouched. Optional Clipboard History supports live plain/regex search, pinning, and pause mode. Smart OCR copies recognized text and shows a preview you can copy again or dismiss.
 5. **Mirai AI** combines **Ask** and **Translate**. Each mode keeps its own draft, result and undo history. Ask supports conversations through Gemini. Translate shows the source and result side by side. Try live local math (`24 × 1000`, `sqrt(144)`, `15% of 240`), offline unit conversions (`10 km to mi`, `100 C to F`, `1 GB to MB`), or currency conversions (`100 USD to IDR`). All work without a Gemini key.

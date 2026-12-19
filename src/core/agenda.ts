@@ -122,6 +122,35 @@ export function reminders(task: Task) {
 }
 
 export type Daily = {water: number; sessions: number; minutes: number};
+export type QuickNote = {id: string; text: string; updated: number};
+export function decodeNotes(raw: string): QuickNote[] {
+  try {
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter(
+        (item): item is QuickNote =>
+          !!item &&
+          typeof item.id === 'string' &&
+          item.id.length > 0 &&
+          item.id.length <= 64 &&
+          typeof item.text === 'string' &&
+          item.text.length <= 3000 &&
+          typeof item.updated === 'number' &&
+          Number.isFinite(item.updated),
+      )
+      .slice(0, 19);
+  } catch {
+    return [];
+  }
+}
+export function weeklyMinutes(log: Record<string, Daily>, now: Date) {
+  let total = 0;
+  for (let i = 0; i < 7; i++) {
+    total += log[day(shift(now, -i))]?.minutes ?? 0;
+  }
+  return total;
+}
 export function dailyLog(raw: string): Record<string, Daily> {
   const log: Record<string, Daily> = {};
   try {

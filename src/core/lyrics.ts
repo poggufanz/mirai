@@ -9,12 +9,12 @@ function parseTime(min: string, sec: string) {
 }
 
 function parseWords(body: string, lineAt: number): LyricWord[] | undefined {
-  const tags = [...body.matchAll(wordTag)];
+  const tags = [...body.matchAll(wordTag)].slice(0, 64);
   if (!tags.length) return undefined;
   const words: LyricWord[] = [];
   const lead = body.slice(0, tags[0].index).trim();
   if (lead) words.push({at: lineAt, text: lead});
-  for (let i = 0; i < tags.length; i++) {
+  for (let i = 0; i < tags.length && words.length < 64; i++) {
     const start = (tags[i].index ?? 0) + tags[i][0].length;
     const end = i + 1 < tags.length ? (tags[i + 1].index ?? body.length) : body.length;
     const chunk = body.slice(start, end).trim();
@@ -25,15 +25,26 @@ function parseWords(body: string, lineAt: number): LyricWord[] | undefined {
 
 export function parseLyrics(raw: string): Lyric[] {
   const result: Lyric[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const matches = [...line.matchAll(lineTag)];
+  const bounded = raw.length > 262144 ? raw.slice(0, 262144) : raw;
+  const lines = bounded.split(/\r?\n/);
+  const maxLines = Math.min(lines.length, 4000);
+  for (let li = 0; li < maxLines && result.length < 3000; li++) {
+    const line = lines[li];
+    const matches = [...line.matchAll(lineTag)].slice(0, 16);
     if (!matches.length) continue;
     const body = line.replace(lineTag, '').trim();
     const text = body.replace(wordTag, '').replace(/\s+/g, ' ').trim().slice(0, 500);
-    for (const m of matches) {
-      const at = parseTime(m[1], m[2]);
-      const words = parseWords(body, at);
-      result.push(words ? {at, text, words} : {at, text});
+    const firstAt = parseTime(matches[0][1], matches[0][2]);
+    const baseWords = parseWords(body, firstAt);
+    for (let mi = 0; mi < matches.length && result.length < 3000; mi++) {
+      const at = mi === 0 ? firstAt : parseTime(matches[mi][1], matches[mi][2]);
+      if (!baseWords) {
+        result.push({at, text});
+      } else {
+        const delta = at - firstAt;
+        const words = delta === 0 ? baseWords : baseWords.map((w) => ({at: w.at + delta, text: w.text}));
+        result.push({at, text, words});
+      }
     }
   }
   return result.sort((a, b) => a.at - b.at).slice(0, 3000);
@@ -58,6 +69,19 @@ function tokenWeight(word: string) {
   return weight;
 }
 
+const karaokeCache = new WeakMap<Lyric, {tokens: string[]; weights: number[]; total: number}>();
+
+function karaokeTokens(line: Lyric) {
+  let cached = karaokeCache.get(line);
+  if (cached) return cached;
+  const tokens = line.text.split(/\s+/).filter(Boolean);
+  const weights = tokens.map(tokenWeight);
+  const total = weights.reduce((a, b) => a + b, 0);
+  cached = {tokens, weights, total};
+  karaokeCache.set(line, cached);
+  return cached;
+}
+
 export function lyricKaraoke(
   lines: Lyric[],
   index: number,
@@ -76,7 +100,7 @@ export function lyricKaraoke(
     if (!spoken.length && position >= line.at) spoken.push(upcoming.shift()!);
     return {spoken: spoken.join(' '), upcoming: upcoming.join(' ')};
   }
-  const tokens = line.text.split(/\s+/).filter(Boolean);
+  const {tokens, weights, total} = karaokeTokens(line);
   if (tokens.length <= 1) return {spoken: line.text, upcoming: ''};
   const nextAt = lines[index + 1]?.at;
   const rawSpan =
@@ -88,8 +112,6 @@ export function lyricKaraoke(
   // Singers typically finish a phrase slightly before the next line enters.
   const span = Math.max(0.75, Math.min(10, rawSpan * 0.92));
   const progress = Math.max(0, Math.min(1, (position - line.at) / span));
-  const weights = tokens.map(tokenWeight);
-  const total = weights.reduce((a, b) => a + b, 0);
   const threshold = progress * total;
   let acc = 0;
   let split = 1;

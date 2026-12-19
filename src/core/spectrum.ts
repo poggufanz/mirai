@@ -7,7 +7,10 @@ export class AudioSpectrum {
   private input?: Gio.DataInputStream;
   private active = false;
   private live = false;
-  private unavailable = false;
+  private failures = 0;
+  private retryTimer = 0;
+  private stopTimer = 0;
+  private killTimer = 0;
 
   constructor(
     private path: string,
@@ -15,19 +18,53 @@ export class AudioSpectrum {
     private onLive: (live: boolean) => void,
   ) {}
 
+  reset() {
+    this.failures = 0;
+    this.clearTimer('retry');
+    if (this.active && !this.proc) this.start();
+  }
+
+  private clearTimer(kind: 'retry' | 'stop' | 'kill') {
+    if (kind === 'retry' && this.retryTimer) {
+      GLib.Source.remove(this.retryTimer);
+      this.retryTimer = 0;
+    } else if (kind === 'stop' && this.stopTimer) {
+      GLib.Source.remove(this.stopTimer);
+      this.stopTimer = 0;
+    } else if (kind === 'kill' && this.killTimer) {
+      GLib.Source.remove(this.killTimer);
+      this.killTimer = 0;
+    }
+  }
+
   setActive(active: boolean) {
-    if (this.unavailable && active) return;
-    if (active === this.active) return;
-    this.active = active;
-    if (!active) {
-      this.stop();
+    if (active) {
+      this.clearTimer('stop');
+      if (this.active) {
+        if (!this.proc && !this.retryTimer && this.failures < 5) this.start();
+        return;
+      }
+      this.active = true;
+      if (this.proc) return;
+      if (this.failures < 5) this.start();
       return;
     }
-    this.start();
+    this.clearTimer('retry');
+    if (!this.active) return;
+    this.active = false;
+    if (!this.proc) return;
+    // Debounce teardown so brief HUD flashes or overview toggles do not thrash Python/GStreamer.
+    this.clearTimer('stop');
+    this.stopTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 600, () => {
+      this.stopTimer = 0;
+      if (!this.active) this.stop(false);
+      return GLib.SOURCE_REMOVE;
+    });
   }
 
   private start() {
-    this.stop();
+    this.clearTimer('retry');
+    this.stop(true);
     const cancel = (this.cancel = new Gio.Cancellable());
     try {
       const proc = (this.proc = Gio.Subprocess.new(
@@ -52,6 +89,7 @@ export class AudioSpectrum {
             }
             const parts = bytes.split(',').map(Number);
             if (parts.length === 5 && parts.every((n) => Number.isFinite(n))) {
+              this.failures = 0;
               if (!this.live) {
                 this.live = true;
                 this.onLive(true);
@@ -71,12 +109,21 @@ export class AudioSpectrum {
   }
 
   private fail() {
-    this.unavailable = true;
-    this.active = false;
-    this.stop();
+    this.failures++;
+    this.stop(true);
+    if (this.active && this.failures <= 5) {
+      const delay = Math.min(30000, 2000 * 2 ** (this.failures - 1));
+      this.clearTimer('retry');
+      this.retryTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+        this.retryTimer = 0;
+        if (this.active && !this.proc) this.start();
+        return GLib.SOURCE_REMOVE;
+      });
+    }
   }
 
-  private stop() {
+  private stop(immediate: boolean) {
+    this.clearTimer('kill');
     this.cancel?.cancel();
     this.cancel = undefined;
     if (this.input) {
@@ -87,9 +134,27 @@ export class AudioSpectrum {
       }
       this.input = undefined;
     }
-    if (this.proc) {
-      this.proc.force_exit();
-      this.proc = undefined;
+    const proc = this.proc;
+    this.proc = undefined;
+    if (proc) {
+      if (immediate) {
+        proc.force_exit();
+      } else {
+        try {
+          proc.send_signal(15);
+        } catch {
+          proc.force_exit();
+        }
+        this.killTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+          this.killTimer = 0;
+          try {
+            if (!proc.get_if_exited()) proc.force_exit();
+          } catch {
+            /* already exited */
+          }
+          return GLib.SOURCE_REMOVE;
+        });
+      }
     }
     if (this.live) {
       this.live = false;
@@ -99,6 +164,9 @@ export class AudioSpectrum {
 
   destroy() {
     this.active = false;
-    this.stop();
+    this.clearTimer('retry');
+    this.clearTimer('stop');
+    this.clearTimer('kill');
+    this.stop(true);
   }
 }

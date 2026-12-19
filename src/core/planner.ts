@@ -1,5 +1,14 @@
 import type Gio from 'gi://Gio';
-import {dailyLog, day, decodeTasks, reminders, updateLog, type CalendarEvent, type Task} from './agenda';
+import {
+  dailyLog,
+  day,
+  decodeTasks,
+  reminders,
+  updateLog,
+  weeklyMinutes,
+  type CalendarEvent,
+  type Task,
+} from './agenda';
 import {schedule, validZone, type Place} from './prayer';
 import type {Activity} from './pages';
 import {Lifetime} from './lifetime';
@@ -74,6 +83,10 @@ export class Planner {
 
   getDaily(date = new Date()) {
     return this.log[day(date)] ?? {water: 0, sessions: 0, minutes: 0};
+  }
+
+  getWeeklyMinutes(date = new Date()) {
+    return weeklyMinutes(this.log, date);
   }
 
   logActivity(water: number, minutes: number) {

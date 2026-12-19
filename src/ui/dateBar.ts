@@ -79,6 +79,7 @@ export class DateBar {
   private active = false;
   private alive = true;
   private fullscreen = false;
+  private fsMonitor = Main.layoutManager.primaryMonitor;
   private onAlign?: () => void;
   private paintKey = '';
   private sizeKey = '';
@@ -328,6 +329,8 @@ export class DateBar {
     const modeChanged = this.lyricAnimate !== animate || this.lyricExpand !== expand;
     this.lyricAnimate = animate;
     this.lyricExpand = expand;
+    if (expand) this.lyricClip.add_style_class_name('mirai-lyric-expand');
+    else this.lyricClip.remove_style_class_name('mirai-lyric-expand');
     this.line.text = line;
     this.lyricClone.text = line;
     this.line.visible = this.lyricClip.visible = !!line;
@@ -521,9 +524,16 @@ export class DateBar {
     this.music.icon_name = hasMedia ? 'audio-x-generic-symbolic' : 'pan-down-symbolic';
   }
 
+  setDropHover(active: boolean) {
+    if (active) this.host.add_style_class_name('mirai-drop-hover');
+    else this.host.remove_style_class_name('mirai-drop-hover');
+  }
+
   // Mutter hides the whole panel in fullscreen. If the user opts in, keep the same
   // date control at the screen edge and return it to its original slot on exit.
-  setFullscreen(enabled: boolean) {
+  setFullscreen(enabled: boolean, monitor = Main.layoutManager.primaryMonitor) {
+    if (enabled === this.fullscreen && (!enabled || this.fsMonitor === monitor)) return;
+    this.fsMonitor = monitor;
     if (enabled === this.fullscreen) return;
     this.fullscreen = enabled;
     this.host.remove_all_transitions();
@@ -592,7 +602,7 @@ export class DateBar {
           if (this.lyricClip.mapped && this.line.visible) this.syncLyricMarquee();
         },
       };
-      const monitor = Main.layoutManager.primaryMonitor;
+      const monitor = this.fsMonitor ?? Main.layoutManager.primaryMonitor;
       if (this.fullscreen && monitor) {
         this.host.height = Main.layoutManager.panelBox.height;
         this.host.y = monitor.y;

@@ -42,7 +42,7 @@ export class Pomodoro {
   completed = 0;
   timer: FocusTimer;
 
-  constructor(readonly options: Durations) {
+  constructor(public options: Durations) {
     this.timer = new FocusTimer(options.focus * 60);
   }
 

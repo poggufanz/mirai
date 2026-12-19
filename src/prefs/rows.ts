@@ -160,7 +160,14 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   toggle(behavior, 'hover-expand', 'Open on hover');
   const hoverDelay = spin(behavior, 'hover-delay', 'Hover delay (ms)', 100, 1500, 20);
   couple('hover-expand', [hoverDelay]);
-  toggle(behavior, 'hide-fullscreen', 'Hide in fullscreen', 'Hide when any display is fullscreen');
+  toggle(behavior, 'hide-fullscreen', 'Hide in fullscreen', 'Hide when the Mirai display is fullscreen');
+  select(
+    behavior,
+    'monitor-mode',
+    'Fullscreen display',
+    ['primary', 'active'],
+    ['Primary monitor', 'Follow active monitor'],
+  );
   toggle(
     behavior,
     'privacy-hide-capture',
@@ -300,6 +307,18 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     spin(focus, 'round-length', 'Sessions per round', 1, 12),
     toggle(focus, 'auto-start-break', 'Start breaks automatically'),
     toggle(focus, 'auto-start-focus', 'Start the next focus session automatically'),
+    toggle(
+      focus,
+      'focus-dnd',
+      'Do Not Disturb while focusing',
+      'Silence GNOME notification banners during active Focus sessions',
+    ),
+    toggle(
+      focus,
+      'focus-sound',
+      'Phase completion sound',
+      'Play a subtle system chime when a Focus or break session ends',
+    ),
   ]);
   const water = group(daily, 'Water');
   couple('enable-water', [
@@ -415,17 +434,23 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Shortcuts',
     'Click Set to record a key combination. Press Backspace to clear or Escape to cancel.',
   );
-  for (const [key, name] of [
-    ['mirai-toggle', 'Toggle drawer'],
-    ['mirai-ask', 'Ask Mirai'],
-    ['mirai-ocr', 'Smart OCR'],
-    ['mirai-clipboard', 'Clipboard history'],
-    ['mirai-shelf', 'File shelf'],
-    ['mirai-media', 'Media controls'],
-    ['mirai-hub', 'Hub'],
-    ['mirai-calendar', 'Calendar and tasks'],
-    ['mirai-focus', 'Focus timer'],
-  ]) {
+  const shortcutItems: readonly [string, string, readonly string[], boolean][] = [
+    ['mirai-toggle', 'Toggle drawer', [], false],
+    ['mirai-ask', 'Ask Mirai', ['enable-ask'], false],
+    ['mirai-ocr', 'Smart OCR', ['enable-ocr'], false],
+    ['mirai-clipboard', 'Clipboard history', ['enable-shelf', 'enable-clipboard'], false],
+    ['mirai-shelf', 'File shelf', ['enable-shelf'], false],
+    ['mirai-media', 'Media controls', ['enable-media'], false],
+    [
+      'mirai-hub',
+      'Hub',
+      ['enable-timer', 'enable-water', 'enable-prayer', 'enable-widgets', 'enable-today'],
+      true,
+    ],
+    ['mirai-calendar', 'Calendar and tasks', ['enable-tasks'], false],
+    ['mirai-focus', 'Focus timer', ['enable-timer'], false],
+  ];
+  for (const [key, name, deps, anyMode] of shortcutItems) {
     const row = new Adw.ActionRow({title: name});
     const cap = new Gtk.ShortcutLabel({
       accelerator: settings.get_strv(key)[0] ?? '',
@@ -448,11 +473,12 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
         transient_for: window,
         modal: true,
         resizable: false,
-        default_width: 340,
+        default_width: 360,
       });
       const prompt = new Gtk.Label({
         label: 'Press a key combination…\nBackspace clears · Escape cancels',
         justify: Gtk.Justification.CENTER,
+        wrap: true,
         margin_top: 24,
         margin_bottom: 24,
         margin_start: 20,
@@ -461,20 +487,30 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
       dialog.set_child(prompt);
       const keys = new Gtk.EventControllerKey();
       keys.connect('key-pressed', (_c, keyval, _code, state) => {
-        if (keyval === Gdk.KEY_Escape) {
+        const mods = state & Gtk.accelerator_get_default_mod_mask();
+        if (keyval === Gdk.KEY_Escape && !mods) {
           dialog.close();
           return true;
         }
-        if (keyval === Gdk.KEY_BackSpace) {
+        if (keyval === Gdk.KEY_BackSpace && !mods) {
           settings.set_strv(key, []);
           cap.accelerator = '';
           clearBtn.sensitive = false;
           dialog.close();
           return true;
         }
-        const mods = state & Gtk.accelerator_get_default_mod_mask();
-        if (!mods || !Gtk.accelerator_valid(keyval, mods)) return true;
+        if (!mods || !Gtk.accelerator_valid(keyval, mods)) {
+          prompt.label = 'Include Ctrl, Alt, or Super with a key.\nBackspace clears · Escape cancels';
+          return true;
+        }
         const accel = Gtk.accelerator_name(keyval, mods);
+        const conflict = shortcutItems.find(
+          ([otherKey]) => otherKey !== key && settings.get_strv(otherKey)[0] === accel,
+        );
+        if (conflict) {
+          prompt.label = 'Already assigned to ' + conflict[1] + '.\nChoose another combination.';
+          return true;
+        }
         settings.set_strv(key, [accel]);
         cap.accelerator = accel;
         clearBtn.sensitive = true;
@@ -487,6 +523,18 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     row.add_suffix(cap);
     row.add_suffix(setBtn);
     row.add_suffix(clearBtn);
+    if (deps.length) {
+      const syncDep = () => {
+        row.sensitive = anyMode
+          ? deps.some((dep) => settings.get_boolean(dep))
+          : deps.every((dep) => settings.get_boolean(dep));
+      };
+      syncDep();
+      const depId = settings.connect('changed', (_s, changed) => {
+        if (deps.includes(changed)) syncDep();
+      });
+      unbind.push(() => settings.disconnect(depId));
+    }
     shortcuts.add(row);
   }
   toggle(

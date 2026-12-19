@@ -182,7 +182,7 @@ export class MediaCard {
   private duration = label('0:00', 'mirai-caption');
   readonly waves = new St.BoxLayout({style_class: 'mirai-wave', y_align: center, height: 20});
   private transport = new St.BoxLayout({style_class: 'mirai-transport', x_align: center});
-  private lyricsToggle = iconButton('Toggle lyrics pane', 'user-available-symbolic', () => {
+  private lyricsToggle = iconButton('Toggle lyrics pane', 'view-dual-symbolic', () => {
     this.showSplitLyrics = !this.showSplitLyrics;
     this.applySplit();
     this.resize();
@@ -235,9 +235,17 @@ export class MediaCard {
   private sink = new Lifetime();
   private volume = new Slider(0);
   private sound = row(icon('audio-volume-high-symbolic', 15), this.volume);
+  private outputLabel = singleLine('', 'mirai-caption');
+  private outputChevron = icon('pan-down-symbolic', 13);
+  private outputList = stack('mirai-output-list');
+  private outputToggle: St.Button;
+  private outputRow = stack('mirai-output-row');
+  private outputsOpen = false;
+  private outputIds = new Set<number>();
   private source = new Marquee('mirai-caption', false);
   private cover = button('Switch player', () => this.cycle(), 'mirai-cover');
   private lyricLines = stack('mirai-lyrics');
+  private lyricOffsetRow = row();
   private lyricBody = stack();
   private lyricBox = scrollable(this.lyricBody, 124);
   private wrapLyrics = false;
@@ -276,7 +284,9 @@ export class MediaCard {
     this.headerScroll.set_child(copy);
     header.add_child(this.headerScroll);
     this.leftCol.add_child(header);
+    this.lyricOffsetRow.visible = false;
     this.lyricBody.add_child(this.lyricButton);
+    this.lyricBody.add_child(this.lyricOffsetRow);
     this.leftCol.add_child(this.lyricBox);
     const timeline = new St.BoxLayout({style_class: 'mirai-media-row'});
     this.seek.y_align = center;
@@ -300,19 +310,114 @@ export class MediaCard {
     this.transport.add_child(this.fwd15);
     this.transport.add_child(this.loopBtn);
     this.leftCol.add_child(this.transport);
+    this.outputLabel.x_expand = true;
+    this.outputToggle = listButton(
+      'Switch audio output',
+      () => {
+        this.outputsOpen = !this.outputsOpen;
+        this.outputList.visible = this.outputsOpen;
+        this.outputChevron.icon_name = this.outputsOpen ? 'pan-up-symbolic' : 'pan-down-symbolic';
+        this.resize();
+      },
+      row(icon('audio-speakers-symbolic', 13), this.outputLabel, this.outputChevron),
+      'mirai-output-btn',
+    );
+    this.outputList.visible = false;
+    this.outputRow.visible = false;
+    this.outputRow.add_child(this.outputToggle);
+    this.outputRow.add_child(this.outputList);
     this.leftCol.add_child(this.sound);
+    this.leftCol.add_child(this.outputRow);
     this.actor.add_child(this.leftCol);
     this.actor.add_child(this.divider);
     this.actor.add_child(this.rightCol);
     this.volume.add_style_class_name('mirai-seek');
     this.volume.accessible_name = 'Output volume';
-    const mixer = getMixerControl();
+    const mixer = getMixerControl() as ReturnType<typeof getMixerControl> & {
+      change_output?(device: unknown): void;
+      lookup_output_id?(id: number): {
+        get_id?(): number;
+        get_description?(): string;
+        get_origin?(): string;
+        get_stream_id?(): number;
+      } | null;
+      get_sinks?(): {id?: number; description?: string; name?: string}[];
+      set_default_sink?(sink: unknown): void;
+    };
     let writing = false;
+    const syncOutputs = () => {
+      const devices: {label: string; active: boolean; select: () => void}[] = [];
+      const activeSink = mixer.get_default_sink();
+      const activeSinkId = activeSink?.id ?? -1;
+      for (const id of this.outputIds) {
+        const dev = mixer.lookup_output_id?.(id);
+        if (!dev) continue;
+        const desc = dev.get_description?.() ?? 'Output';
+        const origin = dev.get_origin?.();
+        const text = origin && !desc.includes(origin) ? desc + ' · ' + origin : desc;
+        devices.push({
+          label: text,
+          active: dev.get_stream_id?.() === activeSinkId,
+          select: () => {
+            mixer.change_output?.(dev);
+            this.outputsOpen = false;
+            this.outputList.visible = false;
+            this.outputChevron.icon_name = 'pan-down-symbolic';
+            syncOutputs();
+            this.resize();
+          },
+        });
+      }
+      if (devices.length < 2 && mixer.get_sinks) {
+        const sinks = mixer.get_sinks();
+        if (sinks.length > 1) {
+          devices.length = 0;
+          for (const sink of sinks) {
+            devices.push({
+              label: sink.description || sink.name || 'Output',
+              active: sink.id === activeSinkId,
+              select: () => {
+                mixer.set_default_sink?.(sink);
+                this.outputsOpen = false;
+                this.outputList.visible = false;
+                this.outputChevron.icon_name = 'pan-down-symbolic';
+                syncOutputs();
+                this.resize();
+              },
+            });
+          }
+        }
+      }
+      this.outputRow.visible = devices.length > 1;
+      if (!this.outputRow.visible) {
+        this.outputsOpen = false;
+        this.outputList.visible = false;
+        this.outputList.destroy_all_children();
+        return;
+      }
+      const current = devices.find((d) => d.active) ?? devices[0];
+      this.outputLabel.text = current.label;
+      this.outputList.destroy_all_children();
+      for (const dev of devices) {
+        const item = listButton(
+          dev.label,
+          dev.select,
+          row(
+            icon(dev.active ? 'object-select-symbolic' : 'audio-speakers-symbolic', 13),
+            singleLine(dev.label, dev.active ? 'mirai-label' : 'mirai-caption'),
+          ),
+          'mirai-output-btn',
+        );
+        item.checked = dev.active;
+        this.outputList.add_child(item);
+      }
+    };
     const sync = () => {
       this.sink.close();
       this.sink = new Lifetime();
       const stream = mixer.get_default_sink();
       this.sound.visible = !!stream;
+      syncOutputs();
       if (!stream) return;
       const update = () => {
         writing = true;
@@ -332,6 +437,24 @@ export class MediaCard {
       if (stream.is_muted !== !value) stream.change_is_muted(!value);
     });
     this.scope.signal(mixer, mixer.connect('default-sink-changed', sync));
+    this.scope.signal(
+      mixer,
+      mixer.connect('output-added', (_m: unknown, id: number) => {
+        this.outputIds.add(id);
+        syncOutputs();
+      }),
+    );
+    this.scope.signal(
+      mixer,
+      mixer.connect('output-removed', (_m: unknown, id: number) => {
+        this.outputIds.delete(id);
+        syncOutputs();
+      }),
+    );
+    this.scope.signal(
+      mixer,
+      mixer.connect('active-output-update', () => syncOutputs()),
+    );
     sync();
     // Shell registers these two signals on its Slider subclass in ui/slider.js.
     const drag: {connect(signal: 'drag-begin' | 'drag-end', fn: () => void): number} = this.seek as Slider & {
@@ -433,17 +556,16 @@ export class MediaCard {
   }
 
   private syncExtras(m: Media) {
-    const dual = this.split && this.showSplitLyrics;
-    this.shuffleBtn.visible = !!m.canShuffle && !dual;
+    this.shuffleBtn.visible = !!m.canShuffle;
     this.shuffleBtn.checked = !!m.shuffle;
     this.shuffleBtn.accessible_name = m.shuffle ? 'Shuffle on' : 'Shuffle off';
-    this.loopBtn.visible = !!m.canLoop && !dual;
+    this.loopBtn.visible = !!m.canLoop;
     this.loopBtn.checked = m.loop === 'Track' || m.loop === 'Playlist';
     (this.loopBtn.get_child() as St.Icon).icon_name =
       m.loop === 'Track' ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic';
     this.loopBtn.accessible_name =
       m.loop === 'Track' ? 'Repeat track' : m.loop === 'Playlist' ? 'Repeat playlist' : 'Repeat off';
-    const showSkip = m.seekable && !dual;
+    const showSkip = m.seekable;
     this.back15.visible = showSkip;
     this.fwd15.visible = showSkip;
   }
@@ -499,15 +621,17 @@ export class MediaCard {
         slideIn(item, 6, 220);
       }
     }
-    if (lines.length && dual) {
+    this.lyricOffsetRow.destroy_all_children();
+    this.lyricOffsetRow.visible = lines.length > 0;
+    if (lines.length) {
       const tag = (offset > 0 ? '+' : '') + offset.toFixed(1) + 's';
-      const syncRow = row(
-        space(),
-        action('−0.5s', () => this.shiftLyrics(-0.5), 'mirai-lyric-offset'),
+      if (dual) this.lyricOffsetRow.add_child(space());
+      this.lyricOffsetRow.add_child(action('−0.5s', () => this.shiftLyrics(-0.5), 'mirai-lyric-offset'));
+      this.lyricOffsetRow.add_child(
         action(offset === 0 ? 'Sync' : tag, () => this.shiftLyrics(0), 'mirai-lyric-offset'),
-        action('+0.5s', () => this.shiftLyrics(0.5), 'mirai-lyric-offset'),
       );
-      this.lyricLines.add_child(syncRow);
+      this.lyricOffsetRow.add_child(action('+0.5s', () => this.shiftLyrics(0.5), 'mirai-lyric-offset'));
+      if (!dual) this.lyricOffsetRow.add_child(space());
     }
   }
 

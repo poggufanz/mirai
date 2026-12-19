@@ -133,6 +133,7 @@ test('MPRIS clock polling runs only when media UI or compact lyrics are visible'
   };
   assert.equal(needsMediaClock(base), false);
   assert.equal(needsMediaClock({...base, compactLyrics: true}), true);
+  assert.equal(needsMediaClock({...base, compactLyrics: true, hasLyrics: false}), false);
   assert.equal(needsMediaClock({...base, compactLyrics: true, lyricsEnabled: false}), false);
   assert.equal(needsMediaClock({...base, state: 'expanded'}), true);
   assert.equal(needsMediaClock({...base, state: 'expanded', hidden: true}), false);

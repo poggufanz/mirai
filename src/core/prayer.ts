@@ -57,26 +57,40 @@ export function methodFor(zone: string) {
   }
 }
 
-export function validZone(zone: string) {
-  if (!zone.trim()) return false;
+const zoneFormatters = new Map<string, Intl.DateTimeFormat | null>();
+
+function formatterFor(zone: string) {
+  if (!zone.trim()) return null;
+  if (zoneFormatters.has(zone)) return zoneFormatters.get(zone)!;
+  let fmt: Intl.DateTimeFormat | null;
   try {
-    new Intl.DateTimeFormat('en', {timeZone: zone});
-    return true;
+    fmt = new Intl.DateTimeFormat('en-GB', {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      hourCycle: 'h23',
+      timeZone: zone,
+    });
   } catch {
-    return false;
+    fmt = null;
   }
+  if (zoneFormatters.size >= 64) {
+    const oldest = zoneFormatters.keys().next().value;
+    if (oldest !== undefined) zoneFormatters.delete(oldest);
+  }
+  zoneFormatters.set(zone, fmt);
+  return fmt;
+}
+
+export function validZone(zone: string) {
+  return formatterFor(zone) !== null;
 }
 
 export function localParts(now: Date, zone: string) {
-  const format = new Intl.DateTimeFormat('en-GB', {
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: 'numeric',
-    hourCycle: 'h23',
-    timeZone: zone,
-  });
+  const format = formatterFor(zone);
+  if (!format) throw new RangeError('Invalid time zone: ' + zone);
   const result: Record<string, number> = {};
   for (const {type, value} of format.formatToParts(now)) if (type !== 'literal') result[type] = Number(value);
   return result;

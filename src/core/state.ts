@@ -50,8 +50,9 @@ export function needsMediaClock(input: {
   mediaEnabled: boolean;
   compactLyrics: boolean;
   lyricsEnabled: boolean;
+  hasLyrics?: boolean;
 }) {
   if (input.hidden || input.debug !== 'live' || !input.mediaEnabled) return false;
   if (input.state === 'expanded') return true;
-  return input.state === 'media' && input.compactLyrics && input.lyricsEnabled;
+  return input.state === 'media' && input.compactLyrics && input.lyricsEnabled && (input.hasLyrics ?? true);
 }

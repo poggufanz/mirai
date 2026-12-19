@@ -6,6 +6,7 @@ import {
   calendarDays,
   dailyLog,
   daysBetween,
+  decodeNotes,
   decodeTasks,
   moon,
   onDay,
@@ -16,6 +17,7 @@ import {
   sortedTasks,
   taskError,
   updateLog,
+  weeklyMinutes,
   withTime,
   type Task,
 } from '../src/core/agenda';
@@ -33,7 +35,7 @@ import {
   UndoBuffer,
   type ChatTurn,
 } from '../src/core/assistant';
-import {filterHistory, plainTextMime, remember, selectFiles, sortHistory, textLimit, validText} from '../src/core/files';
+import {filterHistory, filterHistoryResult, plainTextMime, remember, selectFiles, sortHistory, textLimit, validText} from '../src/core/files';
 import {parseCalendar} from '../src/core/ical';
 import {lyricIndex, lyricKaraoke, parseLyrics} from '../src/core/lyrics';
 import {allPages, available, hubSections, pageFor, pages, widgetPair} from '../src/core/pages';
@@ -119,6 +121,19 @@ test('daily progress survives serialization, is nonnegative, and retained for 18
   assert.equal(Object.keys(log).length, 180);
   assert.equal(log[date], undefined);
   assert.deepEqual(dailyLog(JSON.stringify({[date]: {water: -1, minutes: 0, sessions: 0}})), {});
+  const weekLog = updateLog(updateLog(updateLog({}, d, 0, 25), shift(d, -6), 0, 30), shift(d, -7), 0, 99);
+  assert.equal(weeklyMinutes(weekLog, d), 55);
+  assert.deepEqual(decodeNotes('bad-json'), []);
+  const notes = decodeNotes(
+    JSON.stringify([
+      {id: '1', text: 'First', updated: 100},
+      {id: '', text: 'Bad', updated: 100},
+      {id: '2', text: 'x'.repeat(3001), updated: 100},
+      ...Array.from({length: 25}, (_, i) => ({id: 'n' + i, text: 'note ' + i, updated: i})),
+    ]),
+  );
+  assert.equal(notes.length, 19);
+  assert.equal(notes[0].id, '1');
 });
 
 test('focus skips do not earn sessions, full rounds get the long break', () => {
@@ -386,6 +401,10 @@ test('history rejects sensitive markers, huge UTF-8 data, URI lists, whitespace 
   assert.deepEqual(filterHistory(['Hello World', 'API_KEY=123', 'Meeting notes'], 'api_key'), ['API_KEY=123']);
   assert.deepEqual(filterHistory(['Hello World', 'API_KEY=123', 'Meeting notes'], '/\\d{3}$/'), ['API_KEY=123']);
   assert.deepEqual(filterHistory(['[broken', 'normal'], '/[unclosed/'), []);
+  assert.deepEqual(filterHistoryResult(['Hello [broken', 'normal'], '/[broken/'), {
+    items: ['Hello [broken'],
+    invalidRegex: true,
+  });
 });
 
 test('synced lyric parser recognizes multiple tags, fractional and empty lines, and reverse seeks', () => {
@@ -413,6 +432,16 @@ test('synced lyric parser recognizes multiple tags, fractional and empty lines, 
   assert.equal(end.upcoming, '');
   assert.equal(lyricIndex(lines, 1.02), 0);
   assert.equal(lyricIndex([], 7), -1);
+  // Quadratic DoS guard: many repeated line tags + >64 word tags stay fast and bounded.
+  const lineTags = Array.from({length: 30}, (_, i) => `[00:${String(i).padStart(2, '0')}.00]`).join('');
+  const wordTags = Array.from({length: 120}, (_, i) => `<00:01.${String(i % 60).padStart(2, '0')}>w${i}`).join(' ');
+  const t0 = performance.now();
+  const stress = parseLyrics(lineTags + wordTags);
+  const elapsed = performance.now() - t0;
+  assert.equal(stress.length, 16);
+  assert.ok((stress[0].words?.length ?? 0) <= 64);
+  assert.ok(elapsed < 250, 'parseLyrics too slow: ' + elapsed + 'ms');
+  assert.deepEqual(lyricKaraoke(plain, 0, 12.0), mid);
 });
 
 test('Jakarta prayer schedule, calculations, local date boundaries, world time and moon', () => {

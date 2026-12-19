@@ -10,6 +10,7 @@
     <key name="enable-shelf" type="b"><default>true</default><summary>Enable file shelf</summary></key>
     <key name="enable-timer" type="b"><default>true</default><summary>Enable focus timer</summary></key>
     <key name="hide-fullscreen" type="b"><default>true</default><summary>Hide in fullscreen</summary></key>
+    <key name="monitor-mode" type="s"><default>'primary'</default><summary>Display selection in fullscreen: primary or active</summary></key>
     <key name="privacy-hide-capture" type="b"><default>true</default><summary>Hide notch during screenshots</summary></key>
     <key name="debug-state" type="s"><default>'live'</default><summary>Verification state hook</summary></key>
     <key name="enable-tasks" type="b"><default>true</default><summary>Tasks</summary></key>
@@ -44,6 +45,8 @@
     <key name="manual-order" type="b"><default>false</default><summary>Keep tasks in their manual order</summary></key>
     <key name="auto-start-break" type="b"><default>false</default><summary>Start breaks automatically</summary></key>
     <key name="auto-start-focus" type="b"><default>false</default><summary>Start next focus automatically</summary></key>
+    <key name="focus-dnd" type="b"><default>false</default><summary>Enable Do Not Disturb during focus sessions</summary></key>
+    <key name="focus-sound" type="b"><default>true</default><summary>Play a sound when a focus or break phase completes</summary></key>
     <key name="hover-delay" type="i"><range min="100" max="1500"/><default>220</default><summary>Hover delay in milliseconds</summary></key>
     <key name="focus-minutes" type="i"><range min="1" max="120"/><default>25</default><summary>Focus session length</summary></key>
     <key name="break-minutes" type="i"><range min="1" max="60"/><default>5</default><summary>Short break length</summary></key>
@@ -72,6 +75,7 @@
     <key name="tasks" type="s"><default>'[]'</default><summary>Local tasks</summary></key>
     <key name="daily-log" type="s"><default>'{}'</default><summary>Water and focus history</summary></key>
     <key name="note" type="s"><default>''</default><summary>Personal note</summary></key>
+    <key name="notes" type="s"><default>'[]'</default><summary>Additional quick notes</summary></key>
     <key name="translate-to" type="s"><default>'Indonesian'</default><summary>Translation language</summary></key>
     <key name="gemini-model" type="s"><default>'gemini-flash-latest'</default><summary>Gemini model</summary></key>
     <key name="gemini-provider" type="s"><default>'studio'</default><summary>Gemini API provider</summary></key>

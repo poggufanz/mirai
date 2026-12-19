@@ -111,8 +111,9 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.6 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.7 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
+  private ephemeral = new Set<Soup.Session>();
   private running = new Map<string, Gio.Cancellable>();
   private closed = false;
 
@@ -149,6 +150,8 @@ export class Web {
   async bytes(url: string, cancel: Gio.Cancellable, options: RequestOptions = {}) {
     if (!url.startsWith('https://') || this.closed || cancel.is_cancelled())
       throw new WebError('Request cancelled.');
+    let activeSession = this.session;
+    let isEphemeral = false;
     if (options.publicOnly) {
       const host = publicHttpsHost(url);
       if (!host) throw new WebError('Invalid address.');
@@ -163,10 +166,39 @@ export class Web {
       });
       if (!addresses.length || addresses.some((a) => !isPublicIp(a.to_string() ?? '')))
         throw new WebError('Invalid address.');
+      let port = 443;
+      try {
+        const uri = GLib.Uri.parse(url, GLib.UriFlags.NONE);
+        if (uri.get_port() > 0) port = uri.get_port();
+      } catch {
+        throw new WebError('Invalid address.');
+      }
+      const pinned = Gio.InetSocketAddress.new(addresses[0], port);
+      activeSession = new Soup.Session({
+        remote_connectable: pinned,
+        timeout: 25,
+        idle_timeout: 5,
+        user_agent: 'Mirai/2.7 (GNOME Shell; https://github.com/poggufanz/mirai)',
+      });
+      this.ephemeral.add(activeSession);
+      isEphemeral = true;
     }
     const msg = Soup.Message.new(options.body ? 'POST' : 'GET', url);
-    if (!msg) throw new WebError('Invalid address.');
+    if (!msg) {
+      if (isEphemeral) {
+        this.ephemeral.delete(activeSession);
+        activeSession.abort();
+      }
+      throw new WebError('Invalid address.');
+    }
     msg.add_flags(Soup.MessageFlags.NO_REDIRECT);
+    if (isEphemeral) {
+      msg.connect('network-event', () => {
+        const remote = msg.get_remote_address();
+        if (remote instanceof Gio.InetSocketAddress && !isPublicIp(remote.get_address().to_string() ?? ''))
+          activeSession.abort();
+      });
+    }
     if (options.cache) {
       options.cache.notModified = false;
       const reqHeaders = msg.get_request_headers();
@@ -177,8 +209,13 @@ export class Web {
       if (
         (!url.startsWith(studio) && !url.startsWith(vertex)) ||
         !/^[a-zA-Z0-9_-]{10,256}$/.test(options.key)
-      )
+      ) {
+        if (isEphemeral) {
+          this.ephemeral.delete(activeSession);
+          activeSession.abort();
+        }
         throw new WebError('Check your Gemini key.');
+      }
       msg.get_request_headers().append('x-goog-api-key', options.key);
     }
     if (options.body)
@@ -186,15 +223,24 @@ export class Web {
         'application/json',
         new GLib.Bytes(new TextEncoder().encode(JSON.stringify(options.body))),
       );
-    const input = await new Promise<Gio.InputStream>((resolve, reject) => {
-      this.session.send_async(msg, priority, cancel, (_, res) => {
-        try {
-          resolve(this.session.send_finish(res));
-        } catch {
-          reject(new WebError(networkStatus(0)));
-        }
+    let input: Gio.InputStream;
+    try {
+      input = await new Promise<Gio.InputStream>((resolve, reject) => {
+        activeSession.send_async(msg, priority, cancel, (_, res) => {
+          try {
+            resolve(activeSession.send_finish(res));
+          } catch {
+            reject(new WebError(networkStatus(0)));
+          }
+        });
       });
-    });
+    } catch (error) {
+      if (isEphemeral) {
+        this.ephemeral.delete(activeSession);
+        activeSession.abort();
+      }
+      throw error;
+    }
     try {
       const headers = msg.get_response_headers();
       if (options.cache) {
@@ -236,12 +282,18 @@ export class Web {
       return bytes;
     } finally {
       input.close_async(priority, null, null);
+      if (isEphemeral) {
+        this.ephemeral.delete(activeSession);
+        activeSession.abort();
+      }
     }
   }
 
   destroy() {
     this.closed = true;
     for (const key of this.running.keys()) this.cancel(key);
+    for (const session of this.ephemeral) session.abort();
+    this.ephemeral.clear();
     this.session.abort();
   }
 }

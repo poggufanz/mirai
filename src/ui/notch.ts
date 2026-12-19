@@ -151,6 +151,10 @@ export class Notch {
   private last?: View;
   private anchor?: number;
   private layoutKey = '';
+  private shelfEnabled = true;
+  private lastMotionTime = 0;
+  private lastMotionX = -999;
+  private lastMotionY = -999;
   private resize = () => this.life.after('resize', 16, () => this.render());
   private card = new MediaCard(
     async (method, value) => {
@@ -461,6 +465,12 @@ export class Notch {
       }
       if (type === Clutter.EventType.MOTION) {
         const [x, y] = e.get_coords();
+        const ts = e.get_time();
+        if (Math.hypot(x - this.lastMotionX, y - this.lastMotionY) < 6 && ts - this.lastMotionTime < 45)
+          return Clutter.EVENT_PROPAGATE;
+        this.lastMotionX = x;
+        this.lastMotionY = y;
+        this.lastMotionTime = ts;
         this.syncHover(x, y);
       } else if (type === Clutter.EventType.LEAVE) {
         this.syncHover();
@@ -489,22 +499,27 @@ export class Notch {
     if (dnd) {
       this.life.signal(
         dnd,
-        dnd.connect('dnd-leave', () => this.life.cancel('dnd-open')),
+        dnd.connect('dnd-leave', () => {
+          this.life.cancel('dnd-open');
+          this.bar.setDropHover(false);
+        }),
       );
       this.life.signal(
         dnd,
         dnd.connect('dnd-position-change', (_dnd, x, y) => {
           if (
             this.hidden ||
-            this.tab ||
             this.locked ||
             this.debug !== 'live' ||
-            !this.settings.get_boolean('enable-shelf') ||
+            !this.shelfEnabled ||
+            this.tab === 'shelf' ||
             typeof x !== 'number' ||
             typeof y !== 'number' ||
+            y > Main.layoutManager.panelBox.height + 40 * this.theme.scale_factor ||
             !this.bar.host.mapped
           ) {
             this.life.cancel('dnd-open');
+            this.bar.setDropHover(false);
             return;
           }
           const [left, top] = this.bar.host.get_transformed_position();
@@ -513,12 +528,14 @@ export class Notch {
           const overPill = x >= left - pad && x <= left + width + pad && y >= top && y <= top + height + pad;
           if (!overPill) {
             this.life.cancel('dnd-open');
+            this.bar.setDropHover(false);
             return;
           }
+          this.bar.setDropHover(true);
           if (!this.life.has('dnd-open')) {
             this.life.after('dnd-open', 180, () => {
-              if (!this.hidden && !this.tab && this.settings.get_boolean('enable-shelf'))
-                this.open('shelf', true);
+              this.bar.setDropHover(false);
+              if (!this.hidden && this.shelfEnabled && this.tab !== 'shelf') this.open('shelf', true);
             });
           }
         }),
@@ -570,7 +587,12 @@ export class Notch {
   }
 
   private syncHover(x?: number, y?: number) {
-    this.navigation.syncHover();
+    if (
+      x === undefined ||
+      y === undefined ||
+      (this.tab && y <= Main.layoutManager.panelBox.height + 64 * this.theme.scale_factor)
+    )
+      this.navigation.syncHover();
     if (this.hidden || this.debug !== 'live' || this.pinned || this.hud) {
       this.life.cancel('hover');
       this.life.cancel('hover-watch');
@@ -610,10 +632,21 @@ export class Notch {
     return this.pointerInside();
   }
 
+  private targetMonitor() {
+    const layout = Main.layoutManager;
+    if (this.settings.get_string('monitor-mode') === 'active' && !this.settings.get_boolean('hide-fullscreen')) {
+      const idx = global.display.get_current_monitor?.();
+      if (typeof idx === 'number' && layout.monitors[idx]) return layout.monitors[idx];
+    }
+    return layout.primaryMonitor;
+  }
+
   private configure(key: string) {
     const enabled = (name: string) => this.settings.get_boolean('enable-' + name);
+    this.shelfEnabled = enabled('shelf');
     this.planner.configure(key);
     if (key === 'update-alerts') this.watchReleases();
+    if (key === 'enable-visualizer') this.spectrum.reset();
     if (['enable-calendar', 'enable-tasks', 'credential-revision'].includes(key))
       this.services.updateCalendar();
     if (
@@ -624,7 +657,8 @@ export class Notch {
       this.services.updateWeather();
     if (key === 'enable-lyrics') this.services.updateMedia(this.media);
     if (this.currentReminder && !this.relevant(this.currentReminder)) this.clearHud();
-    if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'rates-cache') return;
+    if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'notes' || key === 'rates-cache')
+      return;
     if (key === 'gemini-provider' || key === 'credential-revision') this.ask.reset();
     const toggleTab = (target: Destination) => {
       if (this.hidden || this.locked) return;
@@ -643,8 +677,11 @@ export class Notch {
     });
     this.binding('mirai-clipboard', enabled('shelf') && enabled('clipboard'), () => {
       if (this.hidden || this.locked) return;
-      this.shelf.openHistory();
-      this.open('shelf');
+      if (this.tab === 'shelf' && this.shelf.inHistory) this.close();
+      else {
+        this.shelf.openHistory();
+        this.open('shelf');
+      }
     });
     this.binding('mirai-shelf', enabled('shelf'), () => toggleTab('shelf'));
     this.binding('mirai-media', enabled('media'), () => toggleTab('expanded'));
@@ -660,21 +697,25 @@ export class Notch {
       this.player = new MprisController((data) => {
         const count = this.player?.count ?? 0;
         const lyric = this.services.updateMedia(data);
+        const trackChanged = this.media?.track !== data?.track;
+        if (trackChanged) this.spectrum.reset();
         const updated =
           lyric ||
           count !== this.playerCount ||
           this.media?.title !== data?.title ||
           this.media?.artist !== data?.artist ||
           this.media?.art !== data?.art ||
-          this.media?.track !== data?.track;
+          trackChanged;
         this.playerCount = count;
         this.media = data;
         if (this.debug !== 'live') return;
         if (updated || !data) this.render();
         else {
-          this.card.update(data);
-          this.card.updateKaraoke(this.services.lyricPosition, data.length);
-          const wavesLive = this.card.waves.visible && !this.hidden && !this.saving;
+          if (this.card.actor.visible) {
+            this.card.update(data);
+            this.card.updateKaraoke(this.services.lyricPosition, data.length);
+          }
+          const wavesLive = this.card.waves.visible && !this.hidden && !this.saving && motionAllowed();
           this.spectrum.setActive(
             data.playing && wavesLive && this.settings.get_boolean('enable-visualizer'),
           );
@@ -728,15 +769,15 @@ export class Notch {
     const screenshotVisible = Boolean(
       (Main as typeof Main & {screenshotUI?: {visible?: boolean}}).screenshotUI?.visible,
     );
+    const monitor = this.targetMonitor();
     const hide =
       nativeBanner ||
       this.bar.menu.isOpen ||
-      !Main.layoutManager.primaryMonitor ||
+      !monitor ||
       Main.overview.visible ||
       (this.settings.get_boolean('privacy-hide-capture') && screenshotVisible) ||
-      (this.settings.get_boolean('hide-fullscreen') &&
-        Main.layoutManager.monitors.some((m) => m.inFullscreen));
-    this.bar.setFullscreen(!hide && !!Main.layoutManager.primaryMonitor?.inFullscreen);
+      (this.settings.get_boolean('hide-fullscreen') && !!monitor.inFullscreen);
+    this.bar.setFullscreen(!hide && !!monitor?.inFullscreen, monitor);
     if (hide !== this.hidden) {
       this.anchor = undefined;
       this.layoutKey = '';
@@ -853,6 +894,7 @@ export class Notch {
       media: !!this.media,
       focus: !!this.focus,
     });
+    const hasSyncedLyrics = this.services.lyrics.lines.length > 0;
     this.player?.setTracking(
       needsMediaClock({
         hidden: this.hidden,
@@ -861,7 +903,9 @@ export class Notch {
         mediaEnabled: this.available('expanded'),
         compactLyrics: this.settings.get_boolean('compact-lyrics'),
         lyricsEnabled: this.settings.get_boolean('enable-lyrics'),
+        hasLyrics: hasSyncedLyrics,
       }),
+      hasSyncedLyrics,
     );
     const changed = this.last !== state;
     if (changed) {
@@ -928,7 +972,7 @@ export class Notch {
       }
       this.card.update(media);
     }
-    const wavesLive = this.card.waves.visible && !this.saving;
+    const wavesLive = this.card.waves.visible && !this.saving && motionAllowed();
     this.spectrum.setActive(
       !!media?.playing &&
         wavesLive &&
@@ -979,7 +1023,7 @@ export class Notch {
   }
 
   private layout(state: View, changed: boolean, tray: boolean) {
-    const monitor = Main.layoutManager.primaryMonitor;
+    const monitor = this.targetMonitor();
     if (!monitor) return;
     const factor = this.theme.scale_factor;
     const scale = this.settings.get_double('notch-scale');
@@ -1149,6 +1193,7 @@ export class Notch {
     this.services.destroy();
     this.planner.destroy();
     this.tasks.destroy();
+    this.dashboard.destroy();
     this.pomodoro.destroy();
     this.navigation.life.close();
     this.actor.remove_all_transitions();
