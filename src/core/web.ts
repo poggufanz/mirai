@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 import {credential} from './accounts';
-import {isPublicIp, publicHttpsHost} from './url';
+import {isLoopbackUrl, isPublicIp, normalizeCalendarUrl, publicHttpsHost} from './url';
 
 export type HttpCache = {
   etag?: string;
@@ -13,6 +13,8 @@ export type HttpCache = {
 
 export type RequestOptions = {
   key?: string;
+  bearer?: string;
+  localOnly?: boolean;
   body?: unknown;
   event?: (json: unknown) => void;
   maxBytes?: number;
@@ -100,10 +102,27 @@ export function modelUrl(name: string, provider = 'studio') {
   return studio + name;
 }
 
+export function aiEndpointUrl(provider: string, endpoint: string): string {
+  const trimmed = endpoint.trim().replace(/\/+$/, '');
+  if (provider === 'ollama') {
+    const base = trimmed || 'http://127.0.0.1:11434/v1';
+    const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
+    if (!isLoopbackUrl(url))
+      throw new WebError('Use a local http://127.0.0.1 or http://localhost address for Ollama.');
+    return url;
+  }
+  if (provider === 'openai') {
+    const base = trimmed || 'https://api.openai.com/v1';
+    const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
+    if (!publicHttpsHost(url))
+      throw new WebError('Use a public HTTPS endpoint for OpenAI-compatible APIs.');
+    return url;
+  }
+  throw new WebError('Select an AI provider.');
+}
+
 export function calendarLink(url: string) {
-  return /^https:\/\/calendar\.google\.com\/calendar\/ical\/[^/?#\s]+\/(?:private-[A-Za-z0-9_-]+|public)\/(?:basic|full)\.ics$/.test(
-    url,
-  );
+  return normalizeCalendarUrl(url) !== null;
 }
 
 export class Web {
@@ -111,7 +130,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.8 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.9 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private ephemeral = new Set<Soup.Session>();
   private running = new Map<string, Gio.Cancellable>();
@@ -148,7 +167,8 @@ export class Web {
   }
 
   async bytes(url: string, cancel: Gio.Cancellable, options: RequestOptions = {}) {
-    if (!url.startsWith('https://') || this.closed || cancel.is_cancelled())
+    const allowLoopback = !!options.localOnly && isLoopbackUrl(url);
+    if ((!url.startsWith('https://') && !allowLoopback) || this.closed || cancel.is_cancelled())
       throw new WebError('Request cancelled.');
     let activeSession = this.session;
     let isEphemeral = false;
@@ -178,7 +198,7 @@ export class Web {
         remote_connectable: pinned,
         timeout: 25,
         idle_timeout: 5,
-        user_agent: 'Mirai/2.8 (GNOME Shell; https://github.com/poggufanz/mirai)',
+        user_agent: 'Mirai/2.9 (GNOME Shell; https://github.com/poggufanz/mirai)',
       });
       this.ephemeral.add(activeSession);
       isEphemeral = true;
@@ -217,6 +237,22 @@ export class Web {
         throw new WebError('Check your Gemini key.');
       }
       msg.get_request_headers().append('x-goog-api-key', options.key);
+    }
+    if (options.bearer) {
+      const validTarget = allowLoopback || publicHttpsHost(url) !== null;
+      if (
+        !validTarget ||
+        /[\s\r\n\0]/.test(options.bearer) ||
+        options.bearer.length < 6 ||
+        options.bearer.length > 512
+      ) {
+        if (isEphemeral) {
+          this.ephemeral.delete(activeSession);
+          activeSession.abort();
+        }
+        throw new WebError('Check your API key.');
+      }
+      msg.get_request_headers().append('Authorization', 'Bearer ' + options.bearer);
     }
     if (options.body)
       msg.set_request_body_from_bytes(

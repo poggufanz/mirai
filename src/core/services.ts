@@ -1,4 +1,4 @@
-import type {CalendarEvent} from './agenda';
+import {decodeCalendarFeeds, type CalendarEvent} from './agenda';
 import {Lifetime} from './lifetime';
 import {lyricIndex, parseLyrics, type Lyric} from './lyrics';
 import type {Media} from './mpris';
@@ -6,7 +6,7 @@ import {widgetPair} from './pages';
 import type {Planner} from './planner';
 import {checkRelease, transform} from './process';
 import {forecast, type Weather} from './weather';
-import {calendarLink, Web, WebError, type HttpCache} from './web';
+import {Web, WebError, type HttpCache} from './web';
 
 const halfHour = 1800000;
 const backoff = [15000, 45000, 120000, 300000, halfHour];
@@ -24,7 +24,8 @@ export class Services {
   private weatherAttempt = 0;
   private weatherValidator: HttpCache = {};
   private calendarAttempt = 0;
-  private calendarValidator: HttpCache = {};
+  private feedCaches = new Map<string, HttpCache>();
+  private feedEvents = new Map<string, CalendarEvent[]>();
   private lyricCache = new Map<string, {lines: Lyric[]; status: string}>();
   private offsetCache = new Map<string, number>();
   private lastMedia?: Media;
@@ -288,30 +289,67 @@ export class Services {
     if (!active || reset) {
       this.planner.events = [];
       this.calendarAttempt = 0;
-      this.calendarValidator = {};
+      this.feedCaches.clear();
+      this.feedEvents.clear();
     }
     this.planner.calendarStatus = '';
     if (!active) return;
-    this.planner.calendarStatus = 'Updating Google Calendar…';
+    this.planner.calendarStatus = 'Updating calendars…';
     void this.web.run(
       'calendar',
       async (cancel) => {
-        const url = await this.web.credential('calendar', cancel);
-        if (!url || !calendarLink(url)) throw new WebError('Add your Google Calendar link in Preferences.');
-        const data = await this.web.get(url, cancel, {
-          maxBytes: 8 * 1024 * 1024,
-          cache: this.calendarValidator,
-        });
-        if (this.calendarValidator.notModified) return null;
-        const result = await transform(['gjs', '-m', this.path + '/calendar.js'], data, cancel);
-        const events = JSON.parse(result) as CalendarEvent[];
-        if (!Array.isArray(events)) throw new WebError('Could not read the calendar.');
-        return events;
+        const raw = await this.web.credential('calendar', cancel);
+        const feeds = decodeCalendarFeeds(raw).filter((f) => f.enabled);
+        if (!feeds.length) throw new WebError('Add an iCal calendar link in Preferences.');
+        const activeIds = new Set(feeds.map((f) => f.id));
+        for (const id of this.feedCaches.keys()) if (!activeIds.has(id)) this.feedCaches.delete(id);
+        for (const id of this.feedEvents.keys()) if (!activeIds.has(id)) this.feedEvents.delete(id);
+        let succeeded = 0;
+        let lastError: unknown;
+        for (const feed of feeds) {
+          if (cancel.is_cancelled()) return null;
+          const cache = this.feedCaches.get(feed.id) ?? {};
+          this.feedCaches.set(feed.id, cache);
+          try {
+            const data = await this.web.get(feed.url, cancel, {
+              maxBytes: 8 * 1024 * 1024,
+              cache,
+              publicOnly: true,
+            });
+            succeeded++;
+            if (cache.notModified) continue;
+            const result = await transform(['gjs', '-m', this.path + '/calendar.js'], data, cancel);
+            const events = JSON.parse(result) as CalendarEvent[];
+            if (!Array.isArray(events)) throw new WebError('Could not read the calendar.');
+            this.feedEvents.set(
+              feed.id,
+              events.map((ev) => ({...ev, color: feed.color, calendar: feed.name})),
+            );
+          } catch (error) {
+            if (cancel.is_cancelled()) throw error;
+            lastError = error;
+          }
+        }
+        if (!succeeded && lastError) throw lastError;
+        const merged: CalendarEvent[] = [];
+        for (const feed of feeds) {
+          const list = this.feedEvents.get(feed.id);
+          if (list) merged.push(...list);
+        }
+        merged.sort((a, b) => a.start - b.start);
+        return {
+          events: merged,
+          warning: succeeded < feeds.length ? 'Some calendars could not refresh.' : '',
+        };
       },
-      (events) => {
+      (result) => {
         this.calendarAttempt = 0;
-        if (events !== null) this.planner.events = events;
-        this.planner.calendarStatus = '';
+        if (result !== null) {
+          this.planner.events = result.events;
+          this.planner.calendarStatus = result.warning;
+        } else {
+          this.planner.calendarStatus = '';
+        }
         this.life.after('calendar', halfHour, () => this.updateCalendar(false));
         this.changed();
       },

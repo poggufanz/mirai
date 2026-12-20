@@ -9,12 +9,14 @@ import {address} from '../core/channel';
 import {drawerWidth, fallbackTint, paint, trayHeight} from '../core/surface';
 import {
   filterHistoryResult,
+  isImageToken,
   mergeFiles,
   remember,
   removeFile,
   selectFiles,
   validText,
   type ClipboardData,
+  type ClipboardImage,
   type ShelfData,
   type SurfaceTone,
   type TrayMessage,
@@ -30,6 +32,8 @@ if (line === null) throw new Error('Mirai closed the Shelf connection.');
 const initial = JSON.parse(line) as ShelfData & ClipboardData;
 let files = mergeFiles([], initial.files);
 let {texts, history, enabled} = initial;
+let autoRemove = !!initial.autoRemove;
+let images: Record<string, ClipboardImage> = initial.images ?? {};
 let pinned = new Set<string>(initial.pinned ?? []);
 let paused = !!initial.paused;
 let showingHistory = Boolean(initial.showHistory && enabled);
@@ -41,6 +45,52 @@ let copiedText = 'Copied';
 let lastReportedView: 'shelf' | 'history' | undefined;
 let selected = new Set<string>();
 let anchor = '';
+let activeIndex = 0;
+let currentFiltered: string[] = [];
+const popovers = new Set<Gtk.Popover>();
+
+function cleanupPopovers() {
+  for (const pop of popovers) {
+    pop.popdown();
+    pop.unparent();
+  }
+  popovers.clear();
+}
+
+function showInFiles(uri: string) {
+  try {
+    Gio.DBus.session.call(
+      'org.freedesktop.FileManager1',
+      '/org/freedesktop/FileManager1',
+      'org.freedesktop.FileManager1',
+      'ShowItems',
+      new GLib.Variant('(ass)', [[uri], '']),
+      null,
+      Gio.DBusCallFlags.NONE,
+      2000,
+      null,
+      (bus, res) => {
+        try {
+          bus!.call_finish(res);
+        } catch {
+          try {
+            const parent = Gio.File.new_for_uri(uri).get_parent();
+            if (parent) Gio.AppInfo.launch_default_for_uri(parent.get_uri(), null);
+          } catch {
+            caption.label = 'Could not open folder';
+          }
+        }
+      },
+    );
+  } catch {
+    try {
+      const parent = Gio.File.new_for_uri(uri).get_parent();
+      if (parent) Gio.AppInfo.launch_default_for_uri(parent.get_uri(), null);
+    } catch {
+      caption.label = 'Could not open folder';
+    }
+  }
+}
 
 function flashCopied(text = 'Copied') {
   copiedText = text;
@@ -90,7 +140,8 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
         padding: 2px 6px;
       }
       .file:hover, button:hover { background: rgba(18,84,168,0.11); }
-      .file.selected, button:checked { background: rgba(23,96,189,0.18); color: #0b3c7d; }
+      .file.selected, .file.active, button:checked { background: rgba(23,96,189,0.18); color: #0b3c7d; }
+      .thumb { border-radius: 5px; }
       button { color: #163760; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
       .file { padding: 1px 6px; }
       .file button { padding: 3px 6px; }
@@ -114,7 +165,8 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
         padding: 2px 6px;
       }
       .file:hover, button:hover { background: rgba(255,255,255,0.18); }
-      .file.selected, button:checked { background: rgba(255,255,255,0.26); color: #ffffff; }
+      .file.selected, .file.active, button:checked { background: rgba(255,255,255,0.26); color: #ffffff; }
+      .thumb { border-radius: 5px; }
       button { color: #e8f2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
       .file { padding: 1px 6px; }
       .file button { padding: 3px 6px; }
@@ -137,7 +189,8 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
       padding: 2px 6px;
     }
     .file:hover, button:hover { background: rgba(255,255,255,0.10); }
-    .file.selected, button:checked { background: rgba(182,205,255,0.18); color: #e2ebff; }
+    .file.selected, .file.active, button:checked { background: rgba(182,205,255,0.18); color: #e2ebff; }
+    .thumb { border-radius: 5px; }
     button { color: #d4e2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
     .file { padding: 1px 6px; }
     .file button { padding: 3px 6px; }
@@ -160,6 +213,13 @@ const caption = new Gtk.Label({
   ellipsize: Pango.EllipsizeMode.END,
 });
 const switcher = new Gtk.Button({css_classes: ['flat']});
+const autoRemoveBtn = new Gtk.ToggleButton({
+  icon_name: 'edit-cut-symbolic',
+  tooltip_text: 'Remove items after dragging out',
+  css_classes: ['flat'],
+  active: autoRemove,
+  visible: true,
+});
 const pauseBtn = new Gtk.ToggleButton({
   icon_name: 'media-playback-pause-symbolic',
   tooltip_text: 'Pause clipboard capture',
@@ -180,7 +240,18 @@ function clearUndo() {
   clearedState = undefined;
   undoClear.visible = false;
 }
-for (const item of [caption, undoClear, pauseBtn, switcher, multi, clear]) head.append(item);
+function snapshotUndo() {
+  clearUndo();
+  clearedState = {files: [...files], texts: [...texts]};
+  undoClear.visible = true;
+  undoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 6000, () => {
+    undoTimer = 0;
+    clearedState = undefined;
+    undoClear.visible = false;
+    return GLib.SOURCE_REMOVE;
+  });
+}
+for (const item of [caption, undoClear, autoRemoveBtn, pauseBtn, switcher, multi, clear]) head.append(item);
 box.append(head);
 const list = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4});
 const scroll = new Gtk.ScrolledWindow({
@@ -261,7 +332,49 @@ function showText(text: string) {
   return true;
 }
 
+function updateActiveRow() {
+  let idx = 0;
+  for (let child = list.get_first_child(); child; child = child.get_next_sibling()) {
+    if (showingHistory && child.has_css_class('file')) {
+      if (idx === activeIndex) {
+        child.add_css_class('active');
+        const adj = scroll.get_vadjustment();
+        const top = idx * 38;
+        if (top < adj.value) adj.value = top;
+        else if (top + 38 > adj.value + adj.page_size) adj.value = Math.max(0, top + 38 - adj.page_size);
+      } else {
+        child.remove_css_class('active');
+      }
+      idx++;
+    }
+  }
+}
+
+function attachContextMenu(target: Gtk.Widget, actions: [string, () => void][]) {
+  const menuBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 2});
+  const pop = new Gtk.Popover({child: menuBox, has_arrow: false});
+  for (const [title, handler] of actions) {
+    const item = new Gtk.Button({label: title, css_classes: ['flat']});
+    item.set_halign(Gtk.Align.FILL);
+    item.connect('clicked', () => {
+      pop.popdown();
+      handler();
+    });
+    menuBox.append(item);
+  }
+  pop.set_parent(target);
+  popovers.add(pop);
+  const rightClick = new Gtk.GestureClick({button: 3});
+  rightClick.connect('pressed', (_g, _n, x, y) => {
+    const rect = new Gdk.Rectangle({x: Math.round(x), y: Math.round(y), width: 1, height: 1});
+    pop.set_pointing_to(rect);
+    pop.popup();
+  });
+  target.add_controller(rightClick);
+}
+
 function draw() {
+  cleanupPopovers();
   const viewName = showingHistory ? 'history' : 'shelf';
   if (viewName !== lastReportedView) {
     lastReportedView = viewName;
@@ -269,6 +382,8 @@ function draw() {
   }
   switcher.visible = enabled;
   switcher.label = showingHistory ? 'Shelf' : 'Clipboard';
+  autoRemoveBtn.visible = !showingHistory;
+  if (autoRemoveBtn.active !== autoRemove) autoRemoveBtn.active = autoRemove;
   pauseBtn.visible = enabled && showingHistory;
   if (pauseBtn.active !== paused) pauseBtn.active = paused;
   pauseBtn.tooltip_text = paused ? 'Resume clipboard capture' : 'Pause clipboard capture';
@@ -280,9 +395,11 @@ function draw() {
   const unpinnedCount = history.filter((item) => !pinned.has(item)).length;
   clear.sensitive = (showingHistory ? unpinnedCount : texts.length + files.length) > 0;
   const filtered = showingHistory
-    ? filterHistoryResult(history, searchQuery)
+    ? filterHistoryResult(history, searchQuery, images)
     : {items: [] as string[], invalidRegex: false};
   const filteredHistory = filtered.items;
+  currentFiltered = filteredHistory;
+  activeIndex = filteredHistory.length ? Math.min(activeIndex, filteredHistory.length - 1) : 0;
   const hasQuery = !!searchQuery.trim();
   caption.label =
     Date.now() < copiedUntil
@@ -296,7 +413,7 @@ function draw() {
               ? 'Paused · ' + history.length
               : hasQuery
                 ? 'Matches · ' + filteredHistory.length + '/' + history.length
-                : 'Recent text · ' + history.length
+                : 'Recent · ' + history.length
         : selected.size
           ? 'Drag to copy'
           : files.length
@@ -319,7 +436,7 @@ function draw() {
             ? 'No matching clipboard entries'
             : paused
               ? 'Clipboard capture is paused'
-              : 'Copied text will appear here'
+              : 'Copied text or images appear here'
           : 'Files stay in their original locations',
         xalign: 0,
         css_classes: ['caption'],
@@ -328,82 +445,111 @@ function draw() {
     );
     list.append(zone);
   }
-  if (!showingHistory) for (const uri of files) card(uri, true);
-  for (const text of items) card(text, false);
+  if (!showingHistory) for (const uri of files) card(uri, true, -1);
+  items.forEach((text, idx) => card(text, false, idx));
 }
 
-function card(value: string, file: boolean) {
+function card(value: string, file: boolean, rowIdx: number) {
   const local = file ? Gio.File.new_for_uri(value) : undefined;
+  const imgMeta = !file && showingHistory && isImageToken(value) ? images[value] : undefined;
   const row = new Gtk.Box({spacing: 6, css_classes: ['file']});
   if ((file && selected.has(value)) || (!file && showingHistory && pinned.has(value)))
     row.add_css_class('selected');
+  if (showingHistory && rowIdx === activeIndex && currentFiltered.length > 0) row.add_css_class('active');
   const label = new Gtk.Label({
-    label: local?.get_basename() ?? value.replace(/\s+/g, ' '),
+    label: local?.get_basename() ?? imgMeta?.label ?? value.replace(/\s+/g, ' '),
     hexpand: true,
     xalign: 0,
     ellipsize: Pango.EllipsizeMode.MIDDLE,
     max_width_chars: 24,
-    tooltip_text: local?.get_parse_name() ?? value.slice(0, 320),
+    tooltip_text: local?.get_parse_name() ?? imgMeta?.label ?? value.slice(0, 320),
   });
-  const remove = new Gtk.Button({
-    icon_name: 'window-close-symbolic',
-    tooltip_text: showingHistory ? 'Remove from history' : 'Remove from shelf',
-    css_classes: ['flat'],
-  });
-  remove.connect('clicked', () => {
+  const removeItem = () => {
     if (showingHistory) {
       send({remove: value});
       return;
     }
+    snapshotUndo();
     if (file) {
       files = removeFile(files, value);
       selected.delete(value);
       if (!files.length) resetSelection();
     } else texts = texts.filter((t) => t !== value);
     update();
+  };
+  const remove = new Gtk.Button({
+    icon_name: 'window-close-symbolic',
+    tooltip_text: showingHistory ? 'Remove from history' : 'Remove from shelf',
+    css_classes: ['flat'],
   });
+  remove.connect('clicked', removeItem);
   const button = new Gtk.Button({
     css_classes: ['flat'],
     hexpand: true,
-    tooltip_text: file ? 'Click to select · Double-click to open' : 'Copy text',
+    tooltip_text: file
+      ? 'Click to select · Double-click to open · Right-click for actions'
+      : imgMeta
+        ? 'Copy image'
+        : 'Copy text',
   });
   const contents = new Gtk.Box({spacing: 7});
-  const icon = file
-    ? selected.has(value)
-      ? 'object-select-symbolic'
-      : 'text-x-generic-symbolic'
-    : showingHistory && pinned.has(value)
-      ? 'view-pin-symbolic'
-      : 'edit-copy-symbolic';
-  contents.append(Gtk.Image.new_from_icon_name(icon));
+  if (imgMeta) {
+    try {
+      const texture = Gdk.Texture.new_from_filename(imgMeta.path);
+      const pic = Gtk.Picture.new_for_paintable(texture);
+      pic.set_size_request(40, 26);
+      pic.set_content_fit(Gtk.ContentFit.COVER);
+      pic.add_css_class('thumb');
+      contents.append(pic);
+    } catch {
+      contents.append(Gtk.Image.new_from_icon_name('image-x-generic-symbolic'));
+    }
+  } else {
+    const icon = file
+      ? selected.has(value)
+        ? 'object-select-symbolic'
+        : 'text-x-generic-symbolic'
+      : showingHistory && pinned.has(value)
+        ? 'view-pin-symbolic'
+        : 'edit-copy-symbolic';
+    contents.append(Gtk.Image.new_from_icon_name(icon));
+  }
   contents.append(label);
   button.child = contents;
   row.append(button);
+  const openFile = () => {
+    try {
+      Gio.AppInfo.launch_default_for_uri(value, null);
+    } catch {
+      caption.label = 'Could not open file';
+    }
+  };
+  const copyPath = () => {
+    const path = local?.get_path() ?? value;
+    send({copy: path});
+    flashCopied('Path copied');
+  };
   if (file) {
     const openBtn = new Gtk.Button({
       icon_name: 'document-open-symbolic',
       tooltip_text: 'Open file',
       css_classes: ['flat'],
     });
-    openBtn.connect('clicked', () => {
-      try {
-        Gio.AppInfo.launch_default_for_uri(value, null);
-      } catch {
-        caption.label = 'Could not open file';
-      }
-    });
+    openBtn.connect('clicked', openFile);
     const pathBtn = new Gtk.Button({
       icon_name: 'edit-copy-symbolic',
       tooltip_text: 'Copy file path',
       css_classes: ['flat'],
     });
-    pathBtn.connect('clicked', () => {
-      const path = local?.get_path() ?? value;
-      send({copy: path});
-      flashCopied('Path copied');
-    });
+    pathBtn.connect('clicked', copyPath);
     row.append(openBtn);
     row.append(pathBtn);
+    attachContextMenu(row, [
+      ['Open', openFile],
+      ['Show in Files', () => showInFiles(value)],
+      ['Copy path', copyPath],
+      ['Remove', removeItem],
+    ]);
   } else if (showingHistory) {
     const isPinned = pinned.has(value);
     const pinBtn = new Gtk.ToggleButton({
@@ -416,6 +562,17 @@ function card(value: string, file: boolean) {
       if (pinBtn.active !== pinned.has(value)) send({pin: value});
     });
     row.append(pinBtn);
+  } else {
+    attachContextMenu(row, [
+      [
+        'Copy text',
+        () => {
+          send({copy: value});
+          flashCopied('Copied');
+        },
+      ],
+      ['Remove', removeItem],
+    ]);
   }
   row.append(remove);
   const gesture = new Gtk.GestureClick();
@@ -434,11 +591,7 @@ function card(value: string, file: boolean) {
       if (presses >= 2 && !multi.active && !ctrl && !shift) {
         presses = 1;
         modifiers = 0;
-        try {
-          Gio.AppInfo.launch_default_for_uri(value, null);
-        } catch {
-          caption.label = 'Could not open file';
-        }
+        openFile();
         return;
       }
       if (!multi.active && !ctrl && !shift) selected.clear();
@@ -447,6 +600,9 @@ function card(value: string, file: boolean) {
       modifiers = 0;
       presses = 1;
       draw();
+    } else if (imgMeta) {
+      send({copyImage: value});
+      flashCopied('Image copied');
     } else {
       send({copy: value});
       flashCopied('Copied');
@@ -456,12 +612,44 @@ function card(value: string, file: boolean) {
   // GTK 4.14 buttons can claim the pointer before a bubbling drag source
   // gets the initial motion, especially after the same row was clicked.
   drag.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+  let draggedGroup: string[] = [];
+  let dragCancelled = false;
   drag.connect('prepare', () => {
-    if (!file) return Gdk.ContentProvider.new_for_value(value);
-    const group = selected.has(value) ? files.filter((uri) => selected.has(uri)) : [value];
+    dragCancelled = false;
+    if (imgMeta) {
+      try {
+        const [ok, raw] = GLib.file_get_contents(imgMeta.path);
+        if (ok) return Gdk.ContentProvider.new_for_bytes(imgMeta.mime, new GLib.Bytes(raw));
+      } catch {
+        return null;
+      }
+    }
+    if (!file) {
+      draggedGroup = [value];
+      return Gdk.ContentProvider.new_for_value(value);
+    }
+    draggedGroup = selected.has(value) ? files.filter((uri) => selected.has(uri)) : [value];
     return Gdk.ContentProvider.new_for_value(
-      Gdk.FileList.new_from_array(group.map((uri) => Gio.File.new_for_uri(uri))),
+      Gdk.FileList.new_from_array(draggedGroup.map((uri) => Gio.File.new_for_uri(uri))),
     );
+  });
+  drag.connect('drag-cancel', () => {
+    dragCancelled = true;
+    return false;
+  });
+  drag.connect('drag-end', () => {
+    if (!autoRemove || showingHistory || dragCancelled || !draggedGroup.length) return;
+    snapshotUndo();
+    if (file) {
+      const removed = new Set(draggedGroup);
+      files = files.filter((uri) => !removed.has(uri));
+      for (const uri of removed) selected.delete(uri);
+      if (!files.length) resetSelection();
+    } else {
+      texts = texts.filter((t) => t !== value);
+    }
+    draggedGroup = [];
+    update();
   });
   button.add_controller(drag);
   list.append(row);
@@ -474,9 +662,16 @@ multi.connect('toggled', () => {
   }
   draw();
 });
+autoRemoveBtn.connect('toggled', () => {
+  if (autoRemoveBtn.active !== autoRemove) {
+    autoRemove = autoRemoveBtn.active;
+    send({autoRemove});
+  }
+});
 switcher.connect('clicked', () => {
   resetSelection();
   showingHistory = !showingHistory;
+  activeIndex = 0;
   clearSearchTimer();
   if (!showingHistory) {
     searchQuery = '';
@@ -497,6 +692,7 @@ search.connect('changed', () => {
   searchTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
     searchTimer = 0;
     searchQuery = search.text;
+    activeIndex = 0;
     draw();
     return GLib.SOURCE_REMOVE;
   });
@@ -514,15 +710,7 @@ clear.connect('clicked', () => {
     return;
   }
   if (!files.length && !texts.length) return;
-  clearUndo();
-  clearedState = {files: [...files], texts: [...texts]};
-  undoClear.visible = true;
-  undoTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 6000, () => {
-    undoTimer = 0;
-    clearedState = undefined;
-    undoClear.visible = false;
-    return GLib.SOURCE_REMOVE;
-  });
+  snapshotUndo();
   if (selected.size) files = files.filter((uri) => !selected.has(uri));
   else {
     files = [];
@@ -553,7 +741,38 @@ drop.connect('drop', (_target, items) => {
 });
 box.add_controller(drop);
 const keys = new Gtk.EventControllerKey();
+keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
 keys.connect('key-pressed', (_controller, key) => {
+  if (showingHistory) {
+    if (key === Gdk.KEY_Down && currentFiltered.length) {
+      activeIndex = (activeIndex + 1) % currentFiltered.length;
+      updateActiveRow();
+      return true;
+    }
+    if (key === Gdk.KEY_Up && currentFiltered.length) {
+      activeIndex = (activeIndex - 1 + currentFiltered.length) % currentFiltered.length;
+      updateActiveRow();
+      return true;
+    }
+    if ((key === Gdk.KEY_Return || key === Gdk.KEY_KP_Enter) && currentFiltered.length) {
+      const target = currentFiltered[Math.min(activeIndex, currentFiltered.length - 1)];
+      if (isImageToken(target)) send({copyImage: target, closeAfter: true});
+      else send({copy: target, closeAfter: true});
+      return true;
+    }
+    if (key === Gdk.KEY_Escape) {
+      if (search.text) {
+        search.text = '';
+        searchQuery = '';
+        activeIndex = 0;
+        draw();
+      } else {
+        send({close: true});
+      }
+      return true;
+    }
+    return false;
+  }
   if (key !== Gdk.KEY_Escape) return false;
   send({close: true});
   return true;
@@ -571,6 +790,7 @@ win.connect('close-request', () => {
 
 function shutdown() {
   closing = true;
+  cleanupPopovers();
   writeCancel.cancel();
   clearSearchTimer();
   clearUndo();
@@ -594,6 +814,17 @@ function read(control: Gio.DataInputStream) {
       if (next.surface !== undefined || next.tone !== undefined) theme(next.surface, next.tone);
       let redraw = false;
       let forceHistory = false;
+      if (next.autoRemove !== undefined) {
+        const nextAuto = !!next.autoRemove;
+        if (autoRemove !== nextAuto) {
+          autoRemove = nextAuto;
+          redraw = true;
+        }
+      }
+      if (next.images !== undefined) {
+        images = next.images;
+        if (showingHistory) redraw = true;
+      }
       if (next.enabled !== undefined) {
         if (enabled !== next.enabled) redraw = true;
         enabled = next.enabled;

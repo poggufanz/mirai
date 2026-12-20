@@ -6,14 +6,16 @@ import {
   normalizeState,
   batteryEvent,
   isAppMuted,
+  matchAppStream,
   peripheralIcon,
   selectPlayer,
+  shouldHideForPrivacy,
   needsMediaClock,
 } from '../src/core/state';
 import {compactLyricMaxSide, formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
 import {mergeFiles, removeFile} from '../src/core/files';
-import {isPublicIp, publicHttpsHost} from '../src/core/url';
+import {isLoopbackUrl, isPublicIp, normalizeCalendarUrl, publicHttpsHost} from '../src/core/url';
 
 test('live view restores compact activity after HUD, pinned shelf wins over media', () => {
   assert.equal(normalizeState('bad'), 'live');
@@ -164,4 +166,47 @@ test('app notification mute filter and Bluetooth peripheral icon mapping behave 
   assert.equal(peripheralIcon(12), 'input-tablet-symbolic');
   assert.equal(peripheralIcon(17), 'audio-headphones-symbolic');
   assert.equal(peripheralIcon(2), 'bluetooth-active-symbolic');
+});
+test('privacy visibility hides for manual mode, screenshots, recordings, and optional screen sharing', () => {
+  const base = {
+    hideCapture: true,
+    hideShare: false,
+    privacyMode: false,
+    screenshotVisible: false,
+    recordingActive: false,
+    sharingActive: false,
+  };
+  assert.equal(shouldHideForPrivacy(base), false);
+  assert.equal(shouldHideForPrivacy({...base, privacyMode: true}), true);
+  assert.equal(shouldHideForPrivacy({...base, screenshotVisible: true}), true);
+  assert.equal(shouldHideForPrivacy({...base, recordingActive: true}), true);
+  assert.equal(shouldHideForPrivacy({...base, hideCapture: false, recordingActive: true}), false);
+  assert.equal(shouldHideForPrivacy({...base, sharingActive: true}), false);
+  assert.equal(shouldHideForPrivacy({...base, hideShare: true, sharingActive: true}), true);
+});
+test('per-app mixer stream matching handles aliases and instance suffixes', () => {
+  const streams = [
+    {id: 10, appId: 'org.mozilla.firefox', name: 'Firefox', description: 'Audio Stream'},
+    {id: 20, appId: 'google-chrome', name: 'Google Chrome', description: 'Playback'},
+    {id: 30, appId: 'vlc', name: 'VLC media player', description: ''},
+  ];
+  assert.equal(matchAppStream('firefox.instance1234', 'Mozilla Firefox', streams), 10);
+  assert.equal(matchAppStream('chromium.instance99', 'Chromium', streams), 20);
+  assert.equal(matchAppStream('vlc', 'VLC media player', streams), 30);
+  assert.equal(matchAppStream('unknownplayer', 'Mystery', streams), undefined);
+});
+test('loopback URL and calendar URL normalization enforce safe boundaries', () => {
+  assert.equal(isLoopbackUrl('http://127.0.0.1:11434/v1/chat/completions'), true);
+  assert.equal(isLoopbackUrl('http://localhost:8080/v1/chat/completions'), true);
+  assert.equal(isLoopbackUrl('http://[::1]:11434/v1/chat/completions'), true);
+  assert.equal(isLoopbackUrl('http://192.168.1.10:11434/v1/chat/completions'), false);
+  assert.equal(isLoopbackUrl('http://example.com/v1/chat/completions'), false);
+  assert.equal(isLoopbackUrl('http://user:pass@127.0.0.1:11434/v1'), false);
+  assert.equal(
+    normalizeCalendarUrl('webcal://cal.example.com/team/feed.ics'),
+    'https://cal.example.com/team/feed.ics',
+  );
+  assert.equal(normalizeCalendarUrl('https://localhost/feed.ics'), null);
+  assert.equal(normalizeCalendarUrl('http://cal.example.com/feed.ics'), null);
+  assert.equal(normalizeCalendarUrl('https://user:pass@cal.example.com/feed.ics'), null);
 });

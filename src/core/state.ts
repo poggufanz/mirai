@@ -86,3 +86,77 @@ export function needsMediaClock(input: {
   if (input.state === 'expanded') return true;
   return input.state === 'media' && input.compactLyrics && input.lyricsEnabled && (input.hasLyrics ?? true);
 }
+
+export function shouldHideForPrivacy(input: {
+  hideCapture: boolean;
+  hideShare: boolean;
+  privacyMode: boolean;
+  screenshotVisible: boolean;
+  recordingActive: boolean;
+  sharingActive: boolean;
+}) {
+  if (input.privacyMode) return true;
+  if (input.hideCapture && (input.screenshotVisible || input.recordingActive)) return true;
+  if (input.hideShare && input.sharingActive) return true;
+  return false;
+}
+
+const streamAliases: Record<string, string[]> = {
+  chromium: ['chromium', 'chrome', 'google-chrome'],
+  chrome: ['chrome', 'chromium', 'google-chrome'],
+  firefox: ['firefox', 'mozilla'],
+  vlc: ['vlc'],
+  spotify: ['spotify'],
+  mpv: ['mpv'],
+  rhythmbox: ['rhythmbox'],
+  amberol: ['amberol'],
+  lollypop: ['lollypop'],
+  elisa: ['elisa'],
+};
+
+function normalizePlayerToken(raw: string) {
+  return raw
+    .toLowerCase()
+    .replace(/^org\.mpris\.mediaplayer2\./, '')
+    .replace(/\.instance\d+$/, '')
+    .replace(/\.desktop$/, '')
+    .trim();
+}
+
+export function matchAppStream(
+  source: string,
+  identity: string,
+  streams: {id: number; appId: string; name: string; description: string}[],
+): number | undefined {
+  const tokens = new Set<string>();
+  for (const raw of [source, identity]) {
+    const clean = normalizePlayerToken(raw);
+    if (!clean) continue;
+    tokens.add(clean);
+    const tail = clean.split('.').pop();
+    if (tail && tail.length >= 3) tokens.add(tail);
+    for (const [key, list] of Object.entries(streamAliases)) {
+      if (clean === key || clean.includes(key)) for (const alias of list) tokens.add(alias);
+    }
+  }
+  if (!tokens.size || !streams.length) return undefined;
+  let bestId: number | undefined;
+  let bestScore = 0;
+  for (const stream of streams) {
+    const fields = [stream.appId, stream.name, stream.description].map(normalizePlayerToken).filter(Boolean);
+    let score = 0;
+    for (const token of tokens) {
+      for (const field of fields) {
+        if (field === token) score = Math.max(score, 3);
+        else if (field.startsWith(token) || token.startsWith(field)) score = Math.max(score, 2);
+        else if (token.length >= 3 && (field.includes(token) || (field.length >= 3 && token.includes(field))))
+          score = Math.max(score, 1);
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = stream.id;
+    }
+  }
+  return bestScore > 0 ? bestId : undefined;
+}

@@ -55,6 +55,8 @@ export function eventRow(event: CalendarEvent) {
     );
   }
   line.add_style_class_name('mirai-event');
+  if (event.color !== undefined) line.add_style_class_name('mirai-event-color-' + (event.color % 5));
+  if (event.calendar) line.accessible_name = event.calendar + ': ' + event.title;
   return line;
 }
 
@@ -364,11 +366,23 @@ export class Tasks {
     const settings = this.planner.settings;
     const done = items.filter((t) => t.done).length;
     const manual = settings.get_boolean('manual-order');
+    const hideAllDay = settings.get_boolean('hide-all-day');
+    const allDayToggle = action(
+      hideAllDay ? 'All-day off' : 'All-day',
+      () => {
+        settings.set_boolean('hide-all-day', !hideAllDay);
+        this.draw('date');
+      },
+      hideAllDay ? 'mirai-chip' : 'mirai-chip mirai-primary',
+    );
+    allDayToggle.checked = !hideAllDay;
+    allDayToggle.accessible_name = hideAllDay ? 'Show all-day events' : 'Hide all-day events';
     this.actor.add_child(
       row(
         label('Tasks', 'mirai-title'),
         label(done + ' / ' + items.length, 'mirai-muted'),
         space(),
+        allDayToggle,
         action(manual ? 'Manual' : 'By time', () => {
           settings.set_boolean('manual-order', !manual);
           this.draw('date');
@@ -396,8 +410,25 @@ export class Tasks {
       );
       list.add_child(undoRow);
     }
-    for (const e of this.planner.eventsOnDay(this.selected)) list.add_child(eventRow(e));
-    items.forEach((task, i) => list.add_child(this.taskRow(task, i, items)));
+    const nowMs = Date.now();
+    const isToday = day(this.selected) === day(new Date(nowMs));
+    let scrollTarget: St.Widget | undefined;
+    const dayEvents = this.planner.eventsOnDay(this.selected).filter((e) => !hideAllDay || !e.allDay);
+    for (const e of dayEvents) {
+      const rowActor = eventRow(e);
+      list.add_child(rowActor);
+      if (isToday && !scrollTarget && !e.allDay && e.end > nowMs) scrollTarget = rowActor;
+    }
+    items.forEach((task, i) => {
+      const rowActor = this.taskRow(task, i, items);
+      list.add_child(rowActor);
+      if (isToday && !scrollTarget && !task.done && task.start) {
+        const hhmm = new Date(nowMs);
+        const cur =
+          String(hhmm.getHours()).padStart(2, '0') + ':' + String(hhmm.getMinutes()).padStart(2, '0');
+        if ((task.end || task.start) >= cur) scrollTarget = rowActor;
+      }
+    });
     if (!list.get_n_children()) list.add_child(label('No tasks or events for this day.', 'mirai-muted', true));
     if (this.error) list.add_child(label(this.error, 'mirai-error', true));
     if (this.planner.calendarStatus) {
@@ -414,6 +445,15 @@ export class Tasks {
     // Keep the scrollbar out of the hit area of remove and snooze buttons.
     agenda.overlay_scrollbars = false;
     this.actor.add_child(agenda);
+    if (isToday && scrollTarget) {
+      const target = scrollTarget;
+      this.life.after('autoscroll', 40, () => {
+        if (this.life.closed || !agenda.mapped || !target.mapped) return;
+        const adj = agenda.vadjustment;
+        if (adj.upper <= adj.page_size) return;
+        adj.value = Math.max(0, Math.min(adj.upper - adj.page_size, target.y));
+      });
+    }
     if (transition === 'date' || transition === 'mode') slideIn(agenda, 5, 210);
     this.resize();
   }

@@ -1,5 +1,7 @@
 import Clutter from 'gi://Clutter';
-import type Gio from 'gi://Gio';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import St from 'gi://St';
 import {
   answerChunk,
   cachedRates,
@@ -7,8 +9,14 @@ import {
   conversion,
   convert,
   convertUnit,
+  decodeHistory,
+  decodePresets,
+  encodeHistory,
   isLiveExpression,
+  openaiChunk,
+  openaiQuestion,
   question,
+  quickLanguages,
   readRates,
   translated,
   UndoBuffer,
@@ -17,11 +25,15 @@ import {
   type Rates,
 } from '../core/assistant';
 import {Lifetime} from '../core/lifetime';
-import {modelUrl, Web, WebError} from '../core/web';
+import {aiEndpointUrl, modelUrl, Web, WebError} from '../core/web';
 import {slideIn, slideX} from './compat';
 import {action, copy, entry, iconButton, label, row, scrollable, segments, space, stack} from './widgets';
 
 const format = (n: number) => n.toLocaleString(undefined, {maximumSignificantDigits: 13});
+
+function historyPath() {
+  return GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai', 'chat-history.json']);
+}
 
 export class Ask {
   readonly actor = stack();
@@ -30,10 +42,15 @@ export class Ask {
   private status = label('', 'mirai-caption', true);
   private answer = label('', 'mirai-answer', true);
   private answerBody = stack('mirai-answer-body');
-  private output = scrollable(this.answerBody, 156);
+  private output = scrollable(this.answerBody, 138);
   private inputBody = stack('mirai-stack');
-  private inputScroll = scrollable(this.inputBody, 120);
+  private inputScroll = scrollable(this.inputBody, 108);
   private languages = label('', 'mirai-muted', true);
+  private langPicker: St.Button;
+  private langBar = row();
+  private langRow = row();
+  private langOpen = false;
+  private presetRow = row();
   private switchMode = segments(['Ask', 'Translate'], (translate) => this.mode(translate));
   private clear = action('New chat', () => this.reset(false));
   private submit = action('Send', () => this.send(), 'mirai-primary');
@@ -71,7 +88,25 @@ export class Ask {
   ) {
     this.setupButton = action('Preferences', preferences, 'mirai-chip');
     this.setupButton.visible = false;
+    this.langPicker = action(
+      this.language + ' ▾',
+      () => {
+        this.langOpen = !this.langOpen;
+        this.langBar.visible = this.translate && this.langOpen;
+        if (this.actor.mapped) this.resize();
+      },
+      'mirai-lang-chip',
+    );
+    this.langBar.add_style_class_name('mirai-preset-row');
+    this.langBar.visible = false;
+    this.buildLangBar();
+    this.languages.x_expand = true;
+    this.langRow.add_child(this.languages);
+    this.langRow.add_child(this.langPicker);
+    this.presetRow.add_style_class_name('mirai-preset-row');
+    this.buildPresets();
     this.actor.add_child(row(this.switchMode.actor, space(), this.clear));
+    this.actor.add_child(this.presetRow);
     this.input.add_style_class_name('mirai-prompt');
     this.input.clutter_text.set_single_line_mode(false);
     this.input.clutter_text.set_line_wrap(true);
@@ -81,7 +116,8 @@ export class Ask {
     });
     this.inputBody.add_child(this.input);
     this.input.clutter_text.connect('text-changed', () => this.changed());
-    this.actor.add_child(this.languages);
+    this.actor.add_child(this.langRow);
+    this.actor.add_child(this.langBar);
     this.actor.add_child(this.previous);
     this.sideBySide.add_child(this.inputScroll);
     this.answerBody.add_child(this.answer);
@@ -92,10 +128,98 @@ export class Ask {
     this.life.signal(
       settings,
       settings.connect('changed::translate-to', () => {
+        this.langPicker.label = this.language + ' ▾';
+        this.buildLangBar();
         if (this.translate) this.languages.text = 'Detect language   →   ' + this.language;
       }),
     );
+    this.life.signal(
+      settings,
+      settings.connect('changed::ai-presets', () => this.buildPresets()),
+    );
+    this.loadHistory();
     this.mode(false);
+    if (this.turns.length >= 2) {
+      const lastUser = [...this.turns].reverse().find((t) => t.role === 'user')?.parts[0]?.text ?? '';
+      const lastReply = [...this.turns].reverse().find((t) => t.role === 'model')?.parts[0]?.text ?? '';
+      if (lastUser) {
+        this.prompt = lastUser;
+        this.previous.text = lastUser.length > 120 ? lastUser.slice(0, 120) + '…' : lastUser;
+        this.previous.visible = true;
+      }
+      if (lastReply) this.result(lastReply, this.providerLabel + '  ·  Restored history');
+    }
+  }
+
+  private get provider() {
+    return this.settings.get_string('gemini-provider');
+  }
+
+  private get providerLabel() {
+    if (this.provider === 'ollama') return 'Ollama';
+    if (this.provider === 'openai') return 'AI';
+    return 'Gemini';
+  }
+
+  private buildLangBar() {
+    this.langBar.destroy_all_children();
+    for (const lang of quickLanguages) {
+      const chip = action(
+        lang,
+        () => {
+          this.settings.set_string('translate-to', lang);
+          this.langOpen = false;
+          this.langBar.visible = false;
+          if (this.actor.mapped) this.resize();
+        },
+        lang === this.language ? 'mirai-preset mirai-primary' : 'mirai-preset',
+      );
+      this.langBar.add_child(chip);
+    }
+  }
+
+  private buildPresets() {
+    this.presetRow.destroy_all_children();
+    for (const preset of decodePresets(this.settings.get_string('ai-presets'))) {
+      this.presetRow.add_child(
+        action(
+          preset.label,
+          () => {
+            if (this.busy || this.translate) return;
+            const current = this.input.text.trim();
+            this.setText(current ? preset.prompt + current : preset.prompt);
+            this.changed();
+            if (this.actor.mapped) this.focus();
+          },
+          'mirai-preset',
+        ),
+      );
+    }
+  }
+
+  private loadHistory() {
+    try {
+      const path = historyPath();
+      if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return;
+      const [ok, raw] = GLib.file_get_contents(path);
+      if (ok) this.turns = decodeHistory(new TextDecoder().decode(raw));
+    } catch {
+      this.turns = [];
+    }
+  }
+
+  private saveHistory() {
+    try {
+      const path = historyPath();
+      if (!this.turns.length) {
+        if (GLib.file_test(path, GLib.FileTest.EXISTS)) Gio.File.new_for_path(path).delete(null);
+        return;
+      }
+      GLib.mkdir_with_parents(GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai']), 0o700);
+      GLib.file_set_contents(path, new TextEncoder().encode(encodeHistory(this.turns)));
+    } catch {
+      /* History persistence is best-effort. */
+    }
   }
 
   private setText(value: string) {
@@ -126,8 +250,11 @@ export class Ask {
     this.loading(false);
     this.switchMode.select(translate);
     this.clear.label = this.clear.accessible_name = translate ? 'Clear' : 'New chat';
-    this.languages.visible = translate;
+    this.presetRow.visible = !translate;
+    this.langRow.visible = translate;
+    this.langBar.visible = translate && this.langOpen;
     this.languages.text = restore?.languages || 'Detect language   →   ' + this.language;
+    this.langPicker.label = this.language + ' ▾';
     this.input.accessible_name = this.input.hint_text = translate
       ? 'Text to translate'
       : 'Ask a question or try 24 × 1000 =';
@@ -297,49 +424,65 @@ export class Ask {
     if (!text || (!this.translate && this.quick(text))) return;
     this.automatic = false;
     const previousAnswer = this.copy.visible ? this.answer.text : '';
+    const provider = this.provider;
+    const labelName = this.providerLabel;
     this.loading(true);
-    this.result(previousAnswer, 'Connecting to Gemini…');
+    this.result(previousAnswer, 'Connecting to ' + labelName + '…');
     const target = this.translate ? this.language : null;
-    const body = question(
-      text,
-      this.turns,
-      target,
-      new Date(),
-      cachedRates(this.settings.get_string('rates-cache')),
-    );
+    const rates = cachedRates(this.settings.get_string('rates-cache'));
     let response = '';
+    const onChunk = (chunk: string, cancel: Gio.Cancellable) => {
+      response += chunk;
+      if (!this.life.closed && !cancel.is_cancelled() && response) {
+        const parsed = target ? translated(response) : null;
+        if (parsed?.language) this.languages.text = parsed.language + '   →   ' + target;
+        this.result(parsed?.result ?? response, target ? 'Translating…' : 'Writing…');
+      }
+    };
     this.stopRates();
     void this.web.run(
       'answer',
       async (cancel) => {
-        const key = await this.web.credential('gemini', cancel);
-        if (!key) throw new WebError('Add your Gemini API key under Preferences → Services.');
-        const url =
-          modelUrl(this.settings.get_string('gemini-model'), this.settings.get_string('gemini-provider')) +
-          ':streamGenerateContent?alt=sse';
-        await this.web.get(url, cancel, {
-          body,
-          key,
-          event: (event) => {
-            response += answerChunk(event);
-            if (!this.life.closed && !cancel.is_cancelled() && response) {
-              const parsed = target ? translated(response) : null;
-              if (parsed?.language) this.languages.text = parsed.language + '   →   ' + target;
-              this.result(parsed?.result ?? response, target ? 'Translating…' : 'Writing…');
-            }
-          },
-        });
-        if (!response.trim()) throw new WebError('Gemini returned no text. Try rephrasing.');
+        if (provider === 'ollama' || provider === 'openai') {
+          const url = aiEndpointUrl(provider, this.settings.get_string('ai-endpoint'));
+          const model =
+            this.settings.get_string('ai-model').trim() ||
+            (provider === 'ollama' ? 'llama3.2' : 'gpt-4o-mini');
+          const bearer = provider === 'openai' ? await this.web.credential('openai', cancel) : undefined;
+          if (provider === 'openai' && !bearer)
+            throw new WebError('Add your API key under Preferences → Services.');
+          const body = openaiQuestion(text, this.turns, target, model, new Date(), rates);
+          await this.web.get(url, cancel, {
+            body,
+            bearer: bearer ?? undefined,
+            localOnly: provider === 'ollama',
+            publicOnly: provider === 'openai',
+            event: (event) => onChunk(openaiChunk(event), cancel),
+          });
+        } else {
+          const key = await this.web.credential('gemini', cancel);
+          if (!key) throw new WebError('Add your Gemini API key under Preferences → Services.');
+          const body = question(text, this.turns, target, new Date(), rates);
+          const url =
+            modelUrl(this.settings.get_string('gemini-model'), provider) + ':streamGenerateContent?alt=sse';
+          await this.web.get(url, cancel, {
+            body,
+            key,
+            event: (event) => onChunk(answerChunk(event), cancel),
+          });
+        }
+        if (!response.trim()) throw new WebError(labelName + ' returned no text. Try rephrasing.');
         return response.trim();
       },
       (value) => {
         this.loading(false);
         if (target) {
           const part = translated(value);
-          this.result(part.result, 'Translated by Gemini');
+          this.result(part.result, 'Translated by ' + labelName);
         } else {
           this.turns.push({role: 'user', parts: [{text}]}, {role: 'model', parts: [{text: value}]});
-          this.turns = this.turns.slice(-10);
+          this.turns = this.turns.slice(-20);
+          this.saveHistory();
           this.prompt = text;
           this.previous.text = text.length > 120 ? text.slice(0, 120) + '…' : text;
           this.previous.visible = true;
@@ -347,7 +490,7 @@ export class Ask {
             this.setText('');
             this.undo = new UndoBuffer();
           }
-          this.result(value, 'Gemini  ·  Ask a follow-up');
+          this.result(value, labelName + '  ·  Ask a follow-up');
         }
         this.focus();
       },
@@ -364,7 +507,10 @@ export class Ask {
     const modifiers = event.get_state();
     const shift = !!(modifiers & Clutter.ModifierType.SHIFT_MASK);
     const ctrl = !!(modifiers & Clutter.ModifierType.CONTROL_MASK);
-    if (key === Clutter.KEY_Tab && ((ctrl && !shift) || (!shift && global.stage.key_focus === this.input.clutter_text))) {
+    if (
+      key === Clutter.KEY_Tab &&
+      ((ctrl && !shift) || (!shift && global.stage.key_focus === this.input.clutter_text))
+    ) {
       this.mode(!this.translate);
       return true;
     }
@@ -402,12 +548,15 @@ export class Ask {
 
   reset(all = true) {
     this.cancel();
+    this.langOpen = false;
+    this.langBar.visible = false;
     if (all) {
       if (this.translate) this.mode(false);
       this.alternate = undefined;
     }
     if (!this.translate) {
       this.turns = [];
+      this.saveHistory();
       this.prompt = '';
       this.previous.visible = false;
       this.previous.text = '';

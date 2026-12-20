@@ -6,8 +6,10 @@ import {
   calendarDays,
   dailyLog,
   daysBetween,
+  decodeCalendarFeeds,
   decodeNotes,
   decodeTasks,
+  encodeCalendarFeeds,
   indexEventsByDay,
   moon,
   onDay,
@@ -29,14 +31,31 @@ import {
   conversion,
   convert,
   convertUnit,
+  decodeHistory,
+  decodePresets,
+  defaultPresets,
+  encodeHistory,
   isLiveExpression,
+  openaiChunk,
+  openaiQuestion,
   question,
   readRates,
   translated,
   UndoBuffer,
   type ChatTurn,
 } from '../src/core/assistant';
-import {filterHistory, filterHistoryResult, plainTextMime, remember, selectFiles, sortHistory, textLimit, validText} from '../src/core/files';
+import {
+  filterHistory,
+  filterHistoryResult,
+  imageMime,
+  isImageToken,
+  plainTextMime,
+  remember,
+  selectFiles,
+  sortHistory,
+  textLimit,
+  validText,
+} from '../src/core/files';
 import {parseCalendar} from '../src/core/ical';
 import {lyricIndex, lyricKaraoke, parseLyrics} from '../src/core/lyrics';
 import {allPages, available, hubSections, pageFor, pages, widgetPair} from '../src/core/pages';
@@ -619,4 +638,50 @@ test('events ending at midnight stay on the preceding day and zero-length events
   assert.equal(idx.get('2026-12-17')?.map((e) => e.title).join(','), 'Multi-day');
   assert.equal(idx.get('2026-12-18')?.map((e) => e.title).join(','), 'Multi-day');
   assert.equal(idx.get('2026-12-19'), undefined);
+});
+
+test('multi-feed calendar decoding migrates legacy single URLs and rejects unsafe entries', () => {
+  const legacy = decodeCalendarFeeds('https://calendar.google.com/calendar/ical/abc/public/basic.ics');
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].enabled, true);
+  assert.equal(legacy[0].color, 0);
+  const encoded = encodeCalendarFeeds([
+    {id: 'work', name: 'Work', url: 'webcal://cal.example.com/work.ics', color: 2, enabled: true},
+    {id: 'bad', name: 'Local', url: 'https://127.0.0.1/private.ics', color: 1, enabled: true},
+    {id: 'dup', name: 'Duplicate', url: 'https://cal.example.com/work.ics', color: 3, enabled: false},
+  ]);
+  const decoded = decodeCalendarFeeds(encoded);
+  assert.equal(decoded.length, 1);
+  assert.equal(decoded[0].url, 'https://cal.example.com/work.ics');
+  assert.equal(decoded[0].color, 2);
+});
+
+test('OpenAI-compatible payloads, history persistence, presets, and clipboard image tokens validate cleanly', () => {
+  const turns: ChatTurn[] = [
+    {role: 'user', parts: [{text: 'Hello'}]},
+    {role: 'model', parts: [{text: 'Hi there'}]},
+  ];
+  const req = openaiQuestion('Next?', turns, null, 'llama3.2', new Date());
+  assert.equal(req.model, 'llama3.2');
+  assert.equal(req.stream, true);
+  assert.equal(req.messages[1].role, 'user');
+  assert.equal(req.messages[2].role, 'assistant');
+  assert.equal(openaiChunk({choices: [{delta: {content: 'Tok'}}]}), 'Tok');
+  assert.equal(openaiChunk({choices: [{message: {content: 'Full'}}]}), 'Full');
+  assert.equal(openaiChunk({}), '');
+  assert.deepEqual(decodeHistory(encodeHistory(turns)), turns);
+  assert.deepEqual(decodeHistory('not-json'), []);
+  assert.equal(decodePresets('bad').length, defaultPresets.length);
+  assert.equal(imageMime(['image/png']), 'image/png');
+  assert.equal(imageMime(['x-kde-passwordManagerHint', 'image/png']), undefined);
+  assert.equal(imageMime(['text/plain']), undefined);
+  const tok = 'mirai-img:0123456789abcdef.png';
+  assert.equal(isImageToken(tok), true);
+  assert.equal(isImageToken('mirai-img:../../etc/passwd'), false);
+  const imgResult = filterHistoryResult(
+    [tok, 'Meeting notes'],
+    'png',
+    {[tok]: {token: tok, path: '/x', mime: 'image/png', bytes: 2048, label: 'Image · PNG · 2 KB', created: 1}},
+  );
+  assert.deepEqual(imgResult.items, [tok]);
 });

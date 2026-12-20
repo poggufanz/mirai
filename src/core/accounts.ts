@@ -5,7 +5,7 @@ const schema = Secret.Schema.new('org.gnome.shell.extensions.mirai', Secret.Sche
   service: Secret.SchemaAttributeType.STRING,
 });
 
-export type Service = 'gemini' | 'calendar';
+export type Service = 'gemini' | 'openai' | 'calendar';
 
 export function credential(service: Service, cancel: Gio.Cancellable) {
   return new Promise<string | null>((resolve, reject) => {
@@ -21,7 +21,12 @@ export function credential(service: Service, cancel: Gio.Cancellable) {
 
 export function storeCredential(service: Service, value: string, cancel: Gio.Cancellable) {
   return new Promise<void>((resolve, reject) => {
-    const title = service === 'gemini' ? 'Mirai · Gemini API key' : 'Mirai · Google Calendar';
+    const title =
+      service === 'gemini'
+        ? 'Mirai · Gemini API key'
+        : service === 'openai'
+          ? 'Mirai · OpenAI-compatible API key'
+          : 'Mirai · Calendars';
     const failed = () => reject(new Error('Unable to access GNOME Keyring.'));
     if (!value) {
       Secret.password_clear(schema, {service}, cancel, (_source, result) => {

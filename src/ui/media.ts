@@ -11,6 +11,7 @@ import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {clamp, formatTime} from '../core/format';
 import {Lifetime} from '../core/lifetime';
 import type {Media, MprisController} from '../core/mpris';
+import {matchAppStream} from '../core/state';
 import {
   action,
   button,
@@ -233,8 +234,15 @@ export class MediaCard {
   private lastKaraoke = '';
   private lastTrack?: string;
   private sink = new Lifetime();
+  private appSink = new Lifetime();
   private volume = new Slider(0);
-  private sound = row(icon('audio-volume-high-symbolic', 15), this.volume);
+  private volTargetBtn: St.Button;
+  private sound: St.BoxLayout;
+  private preferAppVolume = () => false;
+  private setPreferAppVolume = (_next: boolean) => {};
+  private syncVolumeFn = () => {};
+  private lastSource = '';
+  private lastIdentity = '';
   private outputLabel = singleLine('', 'mirai-caption');
   private outputChevron = icon('pan-down-symbolic', 13);
   private outputList = stack('mirai-output-list');
@@ -267,7 +275,21 @@ export class MediaCard {
     private resize: () => void,
     private retryLyrics: () => void = () => {},
     private shiftLyrics: (delta: number) => void = () => {},
+    preferAppVolume: () => boolean = () => false,
+    setPreferAppVolume: (next: boolean) => void = () => {},
   ) {
+    this.preferAppVolume = preferAppVolume;
+    this.setPreferAppVolume = setPreferAppVolume;
+    this.volTargetBtn = action(
+      'System',
+      () => {
+        this.setPreferAppVolume(!this.preferAppVolume());
+        this.syncVolumeFn();
+      },
+      'mirai-vol-target',
+    );
+    this.volTargetBtn.visible = false;
+    this.sound = row(icon('audio-volume-high-symbolic', 15), this.volume, this.volTargetBtn);
     for (let i = 0; i < 5; i++) {
       const bar = new St.Widget({style_class: 'mirai-bar', height: 16, y_align: center});
       bar.set_pivot_point(0.5, 0.5);
@@ -333,6 +355,19 @@ export class MediaCard {
     this.actor.add_child(this.rightCol);
     this.volume.add_style_class_name('mirai-seek');
     this.volume.accessible_name = 'Output volume';
+    type MixerStreamLike = {
+      id?: number;
+      volume: number;
+      is_muted: boolean;
+      get_application_id?(): string | null;
+      get_name?(): string | null;
+      get_description?(): string | null;
+      set_volume(v: number): boolean;
+      push_volume(): void;
+      change_is_muted(m: boolean): void;
+      connect(signal: string, cb: () => void): number;
+      disconnect(id: number): void;
+    };
     const mixer = getMixerControl() as ReturnType<typeof getMixerControl> & {
       change_output?(device: unknown): void;
       lookup_output_id?(id: number): {
@@ -342,9 +377,26 @@ export class MediaCard {
         get_stream_id?(): number;
       } | null;
       get_sinks?(): {id?: number; description?: string; name?: string}[];
+      get_sink_inputs?(): MixerStreamLike[];
+      lookup_stream_id?(id: number): MixerStreamLike | null;
       set_default_sink?(sink: unknown): void;
     };
     let writing = false;
+    let boundMode: 'sink' | 'app' | 'mpris' = 'sink';
+    let boundAppStream: MixerStreamLike | null = null;
+    const findAppStream = (): MixerStreamLike | null => {
+      if (!this.lastMedia || this.lastMedia.track === '/preview' || !mixer.get_sink_inputs) return null;
+      const inputs = mixer.get_sink_inputs() ?? [];
+      const entries = inputs.map((s, idx) => ({
+        id: s.id ?? idx,
+        appId: s.get_application_id?.() ?? '',
+        name: s.get_name?.() ?? '',
+        description: s.get_description?.() ?? '',
+      }));
+      const matched = matchAppStream(this.lastSource, this.lastIdentity, entries);
+      if (matched === undefined) return null;
+      return inputs.find((s, idx) => (s.id ?? idx) === matched) ?? null;
+    };
     const syncOutputs = () => {
       const devices: {label: string; active: boolean; select: () => void}[] = [];
       const activeSink = mixer.get_default_sink();
@@ -415,28 +467,68 @@ export class MediaCard {
     const sync = () => {
       this.sink.close();
       this.sink = new Lifetime();
-      const stream = mixer.get_default_sink();
-      this.sound.visible = !!stream;
+      this.appSink.close();
+      this.appSink = new Lifetime();
+      const sinkStream = mixer.get_default_sink();
+      const appStream = findAppStream();
+      const canMprisVol = !!(this.lastMedia?.canVolume && this.lastMedia.track !== '/preview');
+      const hasPerApp = !!appStream || canMprisVol;
+      this.volTargetBtn.visible = hasPerApp;
+      const wantApp = hasPerApp && this.preferAppVolume();
+      this.volTargetBtn.label = wantApp ? 'App' : 'System';
+      this.volTargetBtn.checked = wantApp;
+      this.volTargetBtn.accessible_name = wantApp ? 'Switch to system volume' : 'Switch to app volume';
+      boundAppStream = wantApp && appStream ? appStream : null;
+      boundMode = wantApp ? (appStream ? 'app' : 'mpris') : 'sink';
+      this.volume.accessible_name = wantApp ? 'Player volume' : 'Output volume';
+      this.sound.visible = wantApp || !!sinkStream;
       syncOutputs();
-      if (!stream) return;
-      const update = () => {
+      if (boundMode === 'app' && boundAppStream) {
+        const target = boundAppStream;
+        const update = () => {
+          writing = true;
+          this.volume.value = clamp(target.is_muted ? 0 : target.volume / mixer.get_vol_max_norm(), 0, 1);
+          writing = false;
+        };
+        for (const key of ['volume', 'is-muted'] as const)
+          this.appSink.signal(target, target.connect(`notify::${key}`, update));
+        update();
+      } else if (boundMode === 'mpris') {
         writing = true;
-        this.volume.value = clamp(stream.is_muted ? 0 : stream.volume / mixer.get_vol_max_norm(), 0, 1);
+        this.volume.value = clamp(this.lastMedia?.volume ?? 1, 0, 1);
         writing = false;
-      };
-      for (const key of ['volume', 'is-muted'] as const)
-        this.sink.signal(stream, stream.connect(`notify::${key}`, update));
-      update();
+      } else if (sinkStream) {
+        const update = () => {
+          writing = true;
+          this.volume.value = clamp(
+            sinkStream.is_muted ? 0 : sinkStream.volume / mixer.get_vol_max_norm(),
+            0,
+            1,
+          );
+          writing = false;
+        };
+        for (const key of ['volume', 'is-muted'] as const)
+          this.sink.signal(sinkStream, sinkStream.connect(`notify::${key}`, update));
+        update();
+      }
     };
+    this.syncVolumeFn = sync;
     this.volume.connect('notify::value', () => {
       if (writing || !this.volume.reactive) return;
-      const stream = mixer.get_default_sink();
+      if (boundMode === 'mpris') {
+        const next = clamp(this.volume.value, 0, 1);
+        this.scope.after('mpris-vol', 80, () => void this.command('Volume', next));
+        return;
+      }
+      const stream = boundMode === 'app' ? boundAppStream : mixer.get_default_sink();
       if (!stream) return;
       const value = Math.round(this.volume.value * mixer.get_vol_max_norm());
       if (stream.set_volume(value)) stream.push_volume();
       if (stream.is_muted !== !value) stream.change_is_muted(!value);
     });
     this.scope.signal(mixer, mixer.connect('default-sink-changed', sync));
+    this.scope.signal(mixer, mixer.connect('stream-added', sync));
+    this.scope.signal(mixer, mixer.connect('stream-removed', sync));
     this.scope.signal(
       mixer,
       mixer.connect('output-added', (_m: unknown, id: number) => {
@@ -661,10 +753,26 @@ export class MediaCard {
     }
   }
 
+  setPlayerInfo(source: string, identity: string) {
+    if (this.lastSource === source && this.lastIdentity === identity) return;
+    this.lastSource = source;
+    this.lastIdentity = identity;
+    this.syncVolumeFn();
+  }
+
+  refreshVolumeTarget() {
+    this.syncVolumeFn();
+  }
+
   update(m: Media) {
+    const prevVol = this.lastMedia?.volume;
+    const prevCanVol = this.lastMedia?.canVolume;
     this.lastMedia = m;
     this.volume.reactive = this.volume.can_focus = m.track !== '/preview';
     const track = JSON.stringify([m.track, m.title, m.artist]);
+    if (track !== this.lastTrack || prevCanVol !== m.canVolume || (this.preferAppVolume() && prevVol !== m.volume)) {
+      this.syncVolumeFn();
+    }
     if (track !== this.lastTrack) {
       this.lastTrack = track;
       this.wrapLyrics = false;
@@ -711,6 +819,7 @@ export class MediaCard {
   destroy() {
     this.scope.close();
     this.sink.close();
+    this.appSink.close();
     this.title.destroy();
     this.artist.destroy();
     this.source.destroy();

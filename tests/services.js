@@ -3,7 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {credential, storeCredential} from '../src/core/accounts';
 import {checkRelease, transform} from '../src/core/process';
-import {calendarLink, modelUrl, networkStatus, Web, WebError, readEvents} from '../src/core/web';
+import {aiEndpointUrl, calendarLink, modelUrl, networkStatus, Web, WebError, readEvents} from '../src/core/web';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -24,7 +24,7 @@ check(
     GLib.get_home_dir().startsWith('/tmp/mirai-test-'),
   'Refusing to use a real session',
 );
-for (const service of ['gemini', 'calendar']) {
+for (const service of ['gemini', 'openai', 'calendar']) {
   check((await credential(service, cancel)) === null, 'Expected empty test keyring');
   const value = 'fixture-' + service + '-' + GLib.uuid_string_random();
   await storeCredential(service, value, cancel);
@@ -38,13 +38,31 @@ print('Offline private release command and tag check passed');
 
 check(
   calendarLink('https://calendar.google.com/calendar/ical/example%40invalid.test/private-example/basic.ics'),
-  'Valid iCal link rejected',
+  'Valid Google iCal link rejected',
+);
+check(calendarLink('webcal://cal.example.com/team/basic.ics'), 'Valid webcal link rejected');
+check(calendarLink('https://nextcloud.example.org/remote.php/dav/basic.ics'), 'Generic HTTPS iCal rejected');
+check(!calendarLink('https://localhost/calendar.ics'), 'Localhost calendar allowed');
+check(!calendarLink('https://127.0.0.1/calendar.ics'), 'Loopback calendar allowed');
+check(!calendarLink('https://192.168.1.1/calendar.ics'), 'Private calendar allowed');
+check(!calendarLink('https://user:pass@cal.example.com/calendar.ics'), 'Credentialed calendar allowed');
+check(!calendarLink('http://calendar.google.com/calendar/ical/id/public/basic.ics'), 'Unencrypted calendar');
+check(
+  aiEndpointUrl('ollama', '') === 'http://127.0.0.1:11434/v1/chat/completions',
+  'Default Ollama endpoint failed',
 );
 check(
-  !calendarLink('https://calendar.google.com.example.org/calendar/ical/id/public/basic.ics'),
-  'Unexpected calendar host',
+  aiEndpointUrl('ollama', 'http://localhost:11434/v1') === 'http://localhost:11434/v1/chat/completions',
+  'Localhost Ollama endpoint failed',
 );
-check(!calendarLink('http://calendar.google.com/calendar/ical/id/public/basic.ics'), 'Unencrypted calendar');
+await rejected(() => aiEndpointUrl('ollama', 'http://192.168.1.50:11434/v1'));
+await rejected(() => aiEndpointUrl('ollama', 'https://remote.example.com/v1'));
+check(
+  aiEndpointUrl('openai', '') === 'https://api.openai.com/v1/chat/completions',
+  'Default OpenAI endpoint failed',
+);
+await rejected(() => aiEndpointUrl('openai', 'http://api.openai.com/v1'));
+await rejected(() => aiEndpointUrl('openai', 'https://127.0.0.1/v1'));
 check(modelUrl('gemini-flash-latest').endsWith('gemini-flash-latest'), 'Model URL failed');
 check(
   modelUrl('gemini-2.5-flash', 'vertex') ===
@@ -54,6 +72,7 @@ check(
 await rejected(() => modelUrl('gemini-flash-latest', 'invalid'));
 await rejected(() => modelUrl('gemini-test?query'));
 await rejected(() => web.get('http://invalid.test/', cancel));
+await rejected(() => web.get('http://invalid.test/', cancel, {localOnly: true}));
 await rejected(() => web.get('https://invalid.test/', cancel, {key: 'example-placeholder'}));
 check(networkStatus(403).includes('Access') && networkStatus(429).includes('limit'), 'Network errors');
 const output = [];

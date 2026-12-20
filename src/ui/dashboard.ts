@@ -49,8 +49,10 @@ export class Dashboard {
   private prayerCard = stack('mirai-card mirai-prayer');
   private glance = row();
   private overview = stack('mirai-today');
+  private setupCard = stack('mirai-card mirai-setup-banner');
   private detailView = stack();
   private detail?: Widget;
+  private setupStep: number | null = null;
   private editing = false;
   private section?: HubSection;
   private lastWater?: number;
@@ -73,7 +75,14 @@ export class Dashboard {
     this.controls.add_child(this.waterCard);
     this.controls.add_style_class_name('mirai-pair');
     this.glance.add_style_class_name('mirai-pair');
-    for (const actor of [this.controls, this.prayerCard, this.glance, this.overview, this.detailView])
+    for (const actor of [
+      this.controls,
+      this.prayerCard,
+      this.glance,
+      this.overview,
+      this.setupCard,
+      this.detailView,
+    ])
       this.actor.add_child(actor);
   }
 
@@ -86,6 +95,12 @@ export class Dashboard {
   }
 
   escape() {
+    if (this.setupStep !== null) {
+      this.setupStep = null;
+      this.draw();
+      this.resize();
+      return true;
+    }
     if (!this.editing) return false;
     this.flushNote?.();
     this.focus();
@@ -93,11 +108,28 @@ export class Dashboard {
     return true;
   }
 
+  private finishSetup() {
+    this.planner.settings.set_boolean('onboarding-complete', true);
+    this.setupStep = null;
+    this.draw();
+    this.resize();
+  }
+
+  private showSetup(step: number) {
+    this.setupStep = step;
+    this.section = undefined;
+    this.detail = undefined;
+    this.draw();
+    slideIn(this.detailView, 6, 220);
+    this.resize();
+  }
+
   show(section?: HubSection) {
     if (this.editing) this.flushNote?.();
     const previous = this.section;
-    const hadDetail = !!this.detail;
+    const hadDetail = !!this.detail || this.setupStep !== null;
     this.editing = false;
+    this.setupStep = null;
     this.noteLife.cancel('autosave');
     this.flushNote = undefined;
     this.section = section;
@@ -124,7 +156,8 @@ export class Dashboard {
     }
     const now = new Date();
     const prayerOpen = this.section === 'prayer';
-    const details = !!this.detail || this.section === 'today';
+    const inSetup = this.setupStep !== null;
+    const details = !!this.detail || this.section === 'today' || inSetup;
     const timer = this.enabled('timer'),
       water = this.enabled('water');
     this.pomodoro.actor.visible = timer;
@@ -133,8 +166,17 @@ export class Dashboard {
     this.prayerCard.visible = !details && this.enabled('prayer');
     this.glance.visible = !details && !prayerOpen && this.enabled('widgets');
     this.overview.visible = !details && !prayerOpen && this.enabled('today');
+    this.setupCard.visible =
+      !details && !prayerOpen && !this.planner.settings.get_boolean('onboarding-complete');
     this.detailView.visible = details;
-    for (const actor of [this.waterCard, this.prayerCard, this.glance, this.overview, this.detailView])
+    for (const actor of [
+      this.waterCard,
+      this.prayerCard,
+      this.glance,
+      this.overview,
+      this.setupCard,
+      this.detailView,
+    ])
       actor.destroy_all_children();
     for (const [card, key] of [
       [this.pomodoro.actor, 'timer'],
@@ -144,6 +186,7 @@ export class Dashboard {
       if (this.section === key) card.add_style_class_name('mirai-target');
       else card.remove_style_class_name('mirai-target');
     }
+    if (inSetup) return this.renderSetup(this.setupStep!);
     if (this.detail) return this.widgetDetails(this.detail, now);
     if (this.section === 'today') return this.today(now);
     if (timer) this.pomodoro.draw();
@@ -151,6 +194,77 @@ export class Dashboard {
     if (this.prayerCard.visible) this.prayer(now, prayerOpen);
     if (this.glance.visible) this.widgets(now);
     if (this.overview.visible) this.todaySummary(now);
+    if (this.setupCard.visible) {
+      const text = singleLine('Setup guide · Lyrics, Clipboard, Weather & Privacy', 'mirai-caption');
+      text.x_expand = true;
+      this.setupCard.add_child(
+        row(
+          icon('starred-symbolic', 14),
+          text,
+          action('Start', () => this.showSetup(0), 'mirai-chip'),
+          iconButton('Dismiss setup guide', 'window-close-symbolic', () => this.finishSetup(), 'mirai-small'),
+        ),
+      );
+    }
+  }
+
+  private renderSetup(step: number) {
+    const s = this.planner.settings;
+    const view = this.detailView;
+    const titles = ['Step 1 of 3 · Privacy & Style', 'Step 2 of 3 · Activities', 'Step 3 of 3 · Services'];
+    view.add_child(
+      row(
+        iconButton('Back', 'go-previous-symbolic', () => (step > 0 ? this.showSetup(step - 1) : this.show())),
+        label(titles[step] ?? titles[0], 'mirai-title'),
+        space(),
+        iconButton('Dismiss', 'window-close-symbolic', () => this.finishSetup(), 'mirai-small'),
+      ),
+    );
+    const body = stack('mirai-card mirai-detail');
+    const toggleRow = (key: string, title: string, detail: string) => {
+      const active = s.get_boolean(key);
+      const copyBox = stack('mirai-copy');
+      copyBox.x_expand = true;
+      copyBox.add_child(label(title, 'mirai-label'));
+      copyBox.add_child(label(detail, 'mirai-caption', true));
+      const toggle = action(
+        active ? 'On' : 'Off',
+        () => {
+          s.set_boolean(key, !active);
+          this.showSetup(step);
+        },
+        active ? 'mirai-chip mirai-primary' : 'mirai-chip',
+      );
+      body.add_child(row(copyBox, toggle));
+    };
+    if (step === 0) {
+      toggleRow('privacy-hide-capture', 'Hide in screenshots & recordings', 'Conceal the notch while capturing');
+      toggleRow('privacy-hide-share', 'Hide during screen sharing', 'Conceal during calls and shares');
+      toggleRow('hover-expand', 'Open on hover', 'Expand when resting the pointer on the clock');
+    } else if (step === 1) {
+      toggleRow('enable-lyrics', 'Synced lyrics', 'Look up lyrics via LRCLIB');
+      toggleRow('enable-clipboard', 'Clipboard history', 'Persist text and images locally');
+      toggleRow('enable-weather', 'Local weather', 'Show MET Norway forecasts in Hub');
+      toggleRow('focus-dnd', 'Do Not Disturb in Focus', 'Mute banners while focusing');
+    } else {
+      body.add_child(
+        label(
+          'Connect calendars (Google, Nextcloud, Fastmail, Outlook), configure Ollama or OpenAI-compatible AI, and customize global shortcuts in Preferences.',
+          'mirai-muted',
+          true,
+        ),
+      );
+      body.add_child(row(action('Open Preferences', this.preferences, 'mirai-chip'), space()));
+    }
+    view.add_child(body);
+    const nav = row(
+      step > 0 ? action('Back', () => this.showSetup(step - 1), 'mirai-chip') : space(),
+      space(),
+      step < 2
+        ? action('Next', () => this.showSetup(step + 1), 'mirai-primary')
+        : action('Finish', () => this.finishSetup(), 'mirai-primary'),
+    );
+    view.add_child(nav);
   }
 
   private tile(id: Widget, now: Date): Tile {
@@ -333,10 +447,12 @@ export class Dashboard {
 
   private todaySummary(now: Date) {
     const note = this.planner.settings.get_string('note');
+    const hideAllDay = this.planner.settings.get_boolean('hide-all-day');
     const tasks = this.enabled('tasks')
       ? sortedTasks(this.planner.tasks, day(now), false).filter((t) => !t.done)
       : [];
-    const event = this.planner.eventsOnDay(now).find((e) => e.end > +now);
+    const todayEvents = this.planner.eventsOnDay(now).filter((e) => e.end > +now && (!hideAllDay || !e.allDay));
+    const event = todayEvents.find((e) => !e.allDay) ?? todayEvents[0];
     const summary =
       note ||
       event?.title ||
@@ -378,9 +494,12 @@ export class Dashboard {
       ? this.planner.tasks.filter((t) => !t.done && t.date >= day(now) && t.date < day(end))
       : [];
     let anyAgenda = open.length > 0;
+    const hideAllDay = this.planner.settings.get_boolean('hide-all-day');
     const weekDays = Array.from({length: 7}, (_, i) => {
       const d = shift(now, i);
-      const dayEvents = this.planner.eventsOnDay(d).filter((item) => item.end >= +now && item.start < +end);
+      const dayEvents = this.planner
+        .eventsOnDay(d)
+        .filter((item) => item.end >= +now && item.start < +end && (!hideAllDay || !item.allDay));
       if (dayEvents.length) anyAgenda = true;
       return {d, key: day(d), tasks: sortedTasks(open, day(d), false), dayEvents};
     });

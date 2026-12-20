@@ -1,3 +1,5 @@
+import {normalizeCalendarUrl} from './url';
+
 export const pad = (n: number) => String(n).padStart(2, '0');
 export const clock = (d: Date) => pad(d.getHours()) + ':' + pad(d.getMinutes());
 export const day = (d: Date) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -55,7 +57,58 @@ export type CalendarEvent = {
   end: number;
   allDay: boolean;
   link?: string;
+  color?: number;
+  calendar?: string;
 };
+
+export type CalendarFeed = {
+  id: string;
+  name: string;
+  url: string;
+  color: number;
+  enabled: boolean;
+};
+
+export function decodeCalendarFeeds(raw: string | null): CalendarFeed[] {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed) return [];
+  const legacyUrl = normalizeCalendarUrl(trimmed);
+  if (legacyUrl) return [{id: 'default', name: 'Calendar', url: legacyUrl, color: 0, enabled: true}];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: CalendarFeed[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const entry = item as Partial<CalendarFeed>;
+      const url = typeof entry.url === 'string' ? normalizeCalendarUrl(entry.url) : null;
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const id =
+        typeof entry.id === 'string' && entry.id.trim() && entry.id.length <= 64
+          ? entry.id.trim()
+          : 'cal-' + (out.length + 1);
+      const name =
+        typeof entry.name === 'string' && entry.name.trim()
+          ? entry.name.trim().slice(0, 64)
+          : 'Calendar ' + (out.length + 1);
+      const color =
+        typeof entry.color === 'number' && Number.isInteger(entry.color)
+          ? Math.max(0, Math.min(4, entry.color))
+          : out.length % 5;
+      out.push({id, name, url, color, enabled: entry.enabled !== false});
+      if (out.length >= 8) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function encodeCalendarFeeds(feeds: CalendarFeed[]): string {
+  return JSON.stringify(feeds.slice(0, 8));
+}
 
 export function taskError(item: Task) {
   if (!item.title.trim()) return 'Enter a task title.';

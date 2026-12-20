@@ -11,7 +11,10 @@
     <key name="enable-timer" type="b"><default>true</default><summary>Enable focus timer</summary></key>
     <key name="hide-fullscreen" type="b"><default>true</default><summary>Hide in fullscreen</summary></key>
     <key name="monitor-mode" type="s"><default>'primary'</default><summary>Display selection in fullscreen: primary or active</summary></key>
-    <key name="privacy-hide-capture" type="b"><default>true</default><summary>Hide notch during screenshots</summary></key>
+    <key name="privacy-hide-capture" type="b"><default>true</default><summary>Hide notch during screenshots and screen recordings</summary></key>
+    <key name="privacy-hide-share" type="b"><default>false</default><summary>Hide notch during screen sharing</summary></key>
+    <key name="privacy-mode" type="b"><default>false</default><summary>Hide notch manually in Privacy Mode</summary></key>
+    <key name="onboarding-complete" type="b"><default>false</default><summary>Guided onboarding completed</summary></key>
     <key name="debug-state" type="s"><default>'live'</default><summary>Verification state hook</summary></key>
     <key name="enable-tasks" type="b"><default>true</default><summary>Tasks</summary></key>
     <key name="enable-water" type="b"><default>true</default><summary>Water tracking</summary></key>
@@ -30,7 +33,10 @@
     <key name="notify-banners" type="b"><default>true</default><summary>Show simple GNOME notification banners</summary></key>
     <key name="muted-apps" type="s"><default>''</default><summary>Comma-separated app names ignored by notch notification banners</summary></key>
     <key name="battery-saver" type="b"><default>true</default><summary>Reduce motion on battery</summary></key>
-    <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text in this session</summary></key>
+    <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text and images across restarts</summary></key>
+    <key name="clipboard-paste" type="b"><default>false</default><summary>Automatically paste clipboard items selected via keyboard</summary></key>
+    <key name="shelf-auto-remove" type="b"><default>false</default><summary>Remove staged shelf items after dragging them out</summary></key>
+    <key name="media-app-volume" type="b"><default>false</default><summary>Prefer per-app media volume control</summary></key>
     <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>
     <key name="enable-visualizer" type="b"><default>true</default><summary>Audio-reactive top-bar beat visualizer</summary></key>
     <key name="compact-lyrics" type="b"><default>false</default><summary>Display the current lyric in the panel</summary></key>
@@ -40,7 +46,8 @@
     <key name="prayer-reminders" type="b"><default>false</default><summary>Remind me before prayer</summary></key>
     <key name="prayer-pause" type="b"><default>false</default><summary>Pause music at prayer time</summary></key>
     <key name="hanafi" type="b"><default>false</default><summary>Use Hanafi Asr calculation</summary></key>
-    <key name="enable-calendar" type="b"><default>false</default><summary>Read Google Calendar</summary></key>
+    <key name="enable-calendar" type="b"><default>false</default><summary>Read iCal calendars</summary></key>
+    <key name="hide-all-day" type="b"><default>false</default><summary>Hide all-day calendar events</summary></key>
     <key name="enable-weather" type="b"><default>false</default><summary>Get MET Norway weather</summary></key>
     <key name="update-alerts" type="b"><default>false</default><summary>Check for Mirai releases on GitHub</summary></key>
     <key name="manual-order" type="b"><default>false</default><summary>Keep tasks in their manual order</summary></key>
@@ -79,7 +86,10 @@
     <key name="notes" type="s"><default>'[]'</default><summary>Additional quick notes</summary></key>
     <key name="translate-to" type="s"><default>'Indonesian'</default><summary>Translation language</summary></key>
     <key name="gemini-model" type="s"><default>'gemini-flash-latest'</default><summary>Gemini model</summary></key>
-    <key name="gemini-provider" type="s"><default>'studio'</default><summary>Gemini API provider</summary></key>
+    <key name="gemini-provider" type="s"><default>'studio'</default><summary>AI provider</summary></key>
+    <key name="ai-endpoint" type="s"><default>''</default><summary>Custom endpoint URL for Ollama or OpenAI-compatible AI</summary></key>
+    <key name="ai-model" type="s"><default>''</default><summary>Model ID for Ollama or OpenAI-compatible AI</summary></key>
+    <key name="ai-presets" type="s"><default>''</default><summary>Custom AI prompt presets</summary></key>
     <key name="ocr-language" type="s"><default>'eng'</default><summary>Tesseract language code</summary></key>
     <key name="rates-cache" type="s"><default>''</default><summary>Public exchange rates</summary></key>
     <key name="latitude" type="d"><range min="-89.9" max="89.9"/><default>-6.21</default><summary>Approximate latitude</summary></key>
@@ -97,5 +107,6 @@
     <key name="mirai-hub" type="as"><default>[]</default><summary>Open Hub</summary></key>
     <key name="mirai-calendar" type="as"><default>[]</default><summary>Open Calendar and Tasks</summary></key>
     <key name="mirai-focus" type="as"><default>[]</default><summary>Open Focus timer</summary></key>
+    <key name="mirai-privacy" type="as"><default>[]</default><summary>Toggle Privacy Mode</summary></key>
   </schema>
 </schemalist>

@@ -11,6 +11,21 @@ export function removeFile(files: string[], uri: string) {
 }
 
 export const textLimit = 16384;
+export const imageLimit = 4 * 1024 * 1024;
+export const imagePrefix = 'mirai-img:';
+export type ClipboardImage = {
+  token: string;
+  path: string;
+  mime: string;
+  bytes: number;
+  label: string;
+  created: number;
+};
+
+export function isImageToken(value: string): boolean {
+  return value.startsWith(imagePrefix) && /^mirai-img:[a-f0-9]{16}\.(?:png|jpg|webp)$/.test(value);
+}
+
 export function validText(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -21,24 +36,32 @@ export function validText(value: unknown): value is string {
   );
 }
 
+export function validHistoryEntry(value: unknown): value is string {
+  return typeof value === 'string' && (isImageToken(value) || validText(value));
+}
+
 export function remember(previous: string[], text: string, limit: number) {
-  if (!validText(text)) return previous;
+  if (!validHistoryEntry(text)) return previous;
   return [text, ...previous.filter((item) => item !== text)].slice(0, limit);
 }
 
+const sensitiveMime =
+  /password|secret|sensitive|x-kde-onlyreplace|x-keepass|concealed|confidential|x-gnome-copied-files|text\/uri-list/i;
+
 export function plainTextMime(types: string[]) {
-  if (
-    types.some((type) =>
-      /password|secret|sensitive|x-kde-onlyreplace|x-keepass|concealed|confidential|x-gnome-copied-files|text\/uri-list/i.test(
-        type,
-      ),
-    )
-  )
-    return;
+  if (types.some((type) => sensitiveMime.test(type))) return;
   return (
     types.find((type) => /^text\/plain;\s*charset=utf-8$/i.test(type)) ??
     types.find((type) => type === 'UTF8_STRING' || type === 'text/plain')
   );
+}
+
+export function imageMime(types: string[]): string | undefined {
+  if (types.some((type) => sensitiveMime.test(type))) return;
+  for (const preferred of ['image/png', 'image/jpeg', 'image/webp']) {
+    if (types.includes(preferred)) return preferred;
+  }
+  return undefined;
 }
 
 export function selectFiles(
@@ -67,38 +90,41 @@ export function sortHistory(items: string[], pinned: string[]) {
 export function filterHistoryResult(
   items: string[],
   query: string,
+  images?: Record<string, ClipboardImage>,
 ): {items: string[]; invalidRegex: boolean} {
   const clean = query.trim();
   if (!clean) return {items, invalidRegex: false};
+  const labelFor = (item: string) => (isImageToken(item) ? (images?.[item]?.label ?? 'Image') : item);
   if (clean.length <= 120 && clean.startsWith('/')) {
     const match = /^\/(.+)\/([gimsuy]*)$/.exec(clean);
     if (match) {
       try {
         const flags = match[2].includes('i') ? match[2] : match[2] + 'i';
         const re = new RegExp(match[1], flags.replace(/g/g, ''));
-        return {items: items.filter((item) => re.test(item)), invalidRegex: false};
+        return {items: items.filter((item) => re.test(labelFor(item))), invalidRegex: false};
       } catch {
         const fallback = match[1].toLowerCase();
         return {
-          items: items.filter((item) => item.toLowerCase().includes(fallback)),
+          items: items.filter((item) => labelFor(item).toLowerCase().includes(fallback)),
           invalidRegex: true,
         };
       }
     }
   }
   const needle = clean.toLowerCase();
-  return {items: items.filter((item) => item.toLowerCase().includes(needle)), invalidRegex: false};
+  return {items: items.filter((item) => labelFor(item).toLowerCase().includes(needle)), invalidRegex: false};
 }
 
-export function filterHistory(items: string[], query: string) {
-  return filterHistoryResult(items, query).items;
+export function filterHistory(items: string[], query: string, images?: Record<string, ClipboardImage>) {
+  return filterHistoryResult(items, query, images).items;
 }
 
 export type SurfaceTone = 'dark' | 'light' | 'sky-deep';
-export type ShelfData = {files: string[]; texts: string[]};
+export type ShelfData = {files: string[]; texts: string[]; autoRemove?: boolean};
 export type ClipboardData = {
   history: string[];
   pinned?: string[];
+  images?: Record<string, ClipboardImage>;
   paused?: boolean;
   showHistory?: boolean;
   enabled: boolean;
@@ -107,11 +133,13 @@ export type ClipboardData = {
 };
 export type TrayUpdate = Partial<ShelfData & ClipboardData>;
 export type TrayMessage =
-  | ShelfData
-  | {copy: string}
+  | {files: string[]; texts: string[]}
+  | {copy: string; closeAfter?: boolean}
+  | {copyImage: string; closeAfter?: boolean}
   | {remove: string}
   | {pin: string}
   | {pause: boolean}
+  | {autoRemove: boolean}
   | {view: 'shelf' | 'history'}
   | {clear: true}
   | {close: true};

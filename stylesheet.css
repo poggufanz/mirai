@@ -838,3 +838,77 @@
 .mirai-notch.mirai-light .mirai-answer {
   color: #0c1d36;
 }
+
+/* Parity additions: setup guide, presets, inline language picker, app volume, calendar colors */
+.mirai-setup-banner {
+  padding: 4px 10px;
+}
+.mirai-setup-banner .mirai-chip {
+  padding: 3px 10px;
+  font-size: 11px;
+}
+.mirai-preset-row {
+  spacing: 5px;
+}
+.mirai-preset,
+.mirai-lang-chip,
+.mirai-vol-target {
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #d3e2ff;
+  background-color: rgba(182, 205, 255, 0.11);
+}
+.mirai-preset:hover,
+.mirai-lang-chip:hover,
+.mirai-vol-target:hover {
+  background-color: rgba(224, 234, 255, 0.2);
+  color: #fff;
+}
+.mirai-preset.mirai-primary,
+.mirai-vol-target:checked {
+  color: #152038;
+  background-color: #b6cdff;
+}
+.mirai-event-color-0 { border-left: 3px solid #9bbaff; padding-left: 7px; }
+.mirai-event-color-1 { border-left: 3px solid #89e2c6; padding-left: 7px; }
+.mirai-event-color-2 { border-left: 3px solid #ffbd91; padding-left: 7px; }
+.mirai-event-color-3 { border-left: 3px solid #d2abff; padding-left: 7px; }
+.mirai-event-color-4 { border-left: 3px solid #ffa3bb; padding-left: 7px; }
+
+.mirai-sky-deep .mirai-preset,
+.mirai-sky-deep .mirai-lang-chip,
+.mirai-sky-deep .mirai-vol-target {
+  color: #eef5ff;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+.mirai-sky-deep .mirai-preset:hover,
+.mirai-sky-deep .mirai-lang-chip:hover,
+.mirai-sky-deep .mirai-vol-target:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.mirai-notch.mirai-light .mirai-preset,
+.mirai-notch.mirai-light .mirai-lang-chip,
+.mirai-notch.mirai-light .mirai-vol-target {
+  color: #0f4791;
+  background-color: rgba(23, 96, 189, 0.12);
+}
+.mirai-notch.mirai-light .mirai-preset:hover,
+.mirai-notch.mirai-light .mirai-lang-chip:hover,
+.mirai-notch.mirai-light .mirai-vol-target:hover {
+  color: #08182e;
+  background-color: rgba(23, 96, 189, 0.2);
+}
+.mirai-notch.mirai-light .mirai-preset.mirai-primary,
+.mirai-notch.mirai-light .mirai-vol-target:checked {
+  color: #ffffff;
+  background-color: #1760bd;
+}
+.mirai-notch.mirai-light .mirai-event-color-0 { border-left-color: #1455ad; }
+.mirai-notch.mirai-light .mirai-event-color-1 { border-left-color: #0c7457; }
+.mirai-notch.mirai-light .mirai-event-color-2 { border-left-color: #a8480a; }
+.mirai-notch.mirai-light .mirai-event-color-3 { border-left-color: #6732ad; }
+.mirai-notch.mirai-light .mirai-event-color-4 { border-left-color: #ad224d; }

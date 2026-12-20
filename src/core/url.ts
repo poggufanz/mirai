@@ -125,3 +125,41 @@ export function publicHttpsHost(raw: string): string | null {
   if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host) || host.includes('..')) return null;
   return host;
 }
+
+export function isLoopbackUrl(raw: string): boolean {
+  if (!raw || raw.length > 2048 || /[\s\r\n\0]/.test(raw)) return false;
+  if (!raw.startsWith('http://')) return false;
+  const rest = raw.slice('http://'.length);
+  const end = rest.search(/[/?#]/);
+  const authority = end === -1 ? rest : rest.slice(0, end);
+  if (!authority || authority.includes('@')) return false;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close === -1) return false;
+    const host = authority.slice(1, close);
+    const after = authority.slice(close + 1);
+    if (host !== '::1') return false;
+    if (!after) return true;
+    if (!/^:\d{1,5}$/.test(after)) return false;
+    const port = Number(after.slice(1));
+    return port >= 1 && port <= 65535;
+  }
+  const colon = authority.lastIndexOf(':');
+  let host = authority;
+  if (colon !== -1) {
+    const portText = authority.slice(colon + 1);
+    if (!/^\d{1,5}$/.test(portText)) return false;
+    const port = Number(portText);
+    if (port < 1 || port > 65535) return false;
+    host = authority.slice(0, colon);
+  }
+  const lower = host.toLowerCase();
+  return lower === '127.0.0.1' || lower === 'localhost';
+}
+
+export function normalizeCalendarUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\s\r\n\0]/.test(trimmed)) return null;
+  const normalized = /^webcal:\/\//i.test(trimmed) ? 'https://' + trimmed.slice(9) : trimmed;
+  return publicHttpsHost(normalized) !== null ? normalized : null;
+}

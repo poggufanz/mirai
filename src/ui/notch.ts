@@ -27,7 +27,7 @@ import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {compactLyricMaxSide, geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
-import {needsMediaClock, normalizeState, view, type Tab, type Debug, type View} from '../core/state';
+import {needsMediaClock, normalizeState, shouldHideForPrivacy, view, type Tab, type Debug, type View} from '../core/state';
 import {MprisController, type Media} from '../core/mpris';
 import {AudioSpectrum} from '../core/spectrum';
 import {meter, PowerMonitor, SystemController, type Hud} from '../core/system';
@@ -153,6 +153,7 @@ export class Notch {
   private anchor?: number;
   private layoutKey = '';
   private shelfEnabled = true;
+  private recordingHandles = new Set<unknown>();
   private lastMotionTime = 0;
   private lastMotionX = -999;
   private lastMotionY = -999;
@@ -165,6 +166,8 @@ export class Notch {
     this.resize,
     () => this.services.retryLyrics(),
     (delta) => this.services.shiftLyrics(delta),
+    () => this.settings.get_boolean('media-app-volume'),
+    (next) => this.settings.set_boolean('media-app-volume', next),
   );
   private bar = new DateBar(this.card, (target) =>
     this.open(this.available(pageFor(target)) ? target : undefined),
@@ -403,12 +406,70 @@ export class Notch {
       Main as typeof Main & {
         screenshotUI?: {
           visible?: boolean;
+          screencast_in_progress?: boolean;
           connect(signal: string, callback: () => void): number;
           disconnect(id: number): void;
         };
       }
     ).screenshotUI;
-    if (screenshot) this.life.signal(screenshot, screenshot.connect('notify::visible', sync));
+    if (screenshot) {
+      this.life.signal(screenshot, screenshot.connect('notify::visible', sync));
+      this.life.signal(screenshot, screenshot.connect('notify::screencast-in-progress', sync));
+    }
+    const statusArea = Main.panel.statusArea as Record<
+      string,
+      {visible?: boolean; connect?(signal: string, cb: () => void): number; disconnect?(id: number): void} | undefined
+    >;
+    for (const indicatorName of ['screenRecording', 'screenSharing']) {
+      const indicator = statusArea[indicatorName];
+      if (indicator?.connect && indicator?.disconnect) {
+        this.life.signal(
+          indicator as {connect(s: string, cb: () => void): number; disconnect(id: number): void},
+          indicator.connect('notify::visible', sync),
+        );
+      }
+    }
+    const remoteAccess = (
+      global.backend as typeof global.backend & {
+        get_remote_access_controller?(): {
+          connect(signal: string, cb: (...args: unknown[]) => void): number;
+          disconnect(id: number): void;
+        } | null;
+      }
+    )?.get_remote_access_controller?.();
+    if (remoteAccess) {
+      const handleCleanups: (() => void)[] = [];
+      this.life.signal(
+        remoteAccess,
+        remoteAccess.connect('new-handle', (_ctrl: unknown, handle: unknown) => {
+          const h = handle as {
+            is_recording?: boolean;
+            connect?(signal: string, cb: () => void): number;
+            disconnect?(id: number): void;
+          };
+          if (!h?.is_recording) return;
+          this.recordingHandles.add(h);
+          const id = h.connect?.('stopped', () => {
+            this.recordingHandles.delete(h);
+            sync();
+          });
+          if (id !== undefined && h.disconnect) {
+            handleCleanups.push(() => {
+              try {
+                h.disconnect?.(id);
+              } catch {
+                /* Handle already disposed. */
+              }
+            });
+          }
+          sync();
+        }),
+      );
+      this.life.own(() => {
+        for (const fn of handleCleanups.splice(0)) fn();
+        this.recordingHandles.clear();
+      });
+    }
     this.life.signal(this.theme, this.theme.connect('notify::scale-factor', sync));
     this.life.signal(Main.overview, Main.overview.connect('showing', sync));
     this.life.signal(
@@ -661,7 +722,8 @@ export class Notch {
     if (this.currentReminder && !this.relevant(this.currentReminder)) this.clearHud();
     if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'notes' || key === 'rates-cache')
       return;
-    if (key === 'gemini-provider' || key === 'credential-revision') this.ask.reset();
+    if (key === 'gemini-provider' || key === 'credential-revision') this.ask.cancel();
+    if (key === 'media-app-volume') this.card.refreshVolumeTarget();
     const toggleTab = (target: Destination) => {
       if (this.hidden || this.locked) return;
       const page = pageFor(target);
@@ -676,6 +738,9 @@ export class Notch {
       if (this.hidden || this.locked) return;
       if (this.tab) this.close();
       else this.open(undefined, true, true);
+    });
+    this.binding('mirai-privacy', true, () => {
+      this.settings.set_boolean('privacy-mode', !this.settings.get_boolean('privacy-mode'));
     });
     this.binding('mirai-clipboard', enabled('shelf') && enabled('clipboard'), () => {
       if (this.hidden || this.locked) return;
@@ -770,16 +835,33 @@ export class Notch {
   private syncVisibility() {
     // Leave room for actionable, critical or otherwise native banners.
     const nativeBanner = Main.messageTray.visible && !this.hud?.activate;
-    const screenshotVisible = Boolean(
-      (Main as typeof Main & {screenshotUI?: {visible?: boolean}}).screenshotUI?.visible,
+    const screenshot = (
+      Main as typeof Main & {
+        screenshotUI?: {visible?: boolean; screencast_in_progress?: boolean};
+      }
+    ).screenshotUI;
+    const statusArea = Main.panel.statusArea as Record<string, {visible?: boolean} | undefined>;
+    const screenshotVisible = Boolean(screenshot?.visible);
+    const recordingActive = Boolean(
+      screenshot?.screencast_in_progress ||
+        statusArea.screenRecording?.visible ||
+        this.recordingHandles.size > 0,
     );
+    const sharingActive = Boolean(statusArea.screenSharing?.visible);
     const monitor = this.targetMonitor();
     const hide =
       nativeBanner ||
       this.bar.menu.isOpen ||
       !monitor ||
       Main.overview.visible ||
-      (this.settings.get_boolean('privacy-hide-capture') && screenshotVisible) ||
+      shouldHideForPrivacy({
+        hideCapture: this.settings.get_boolean('privacy-hide-capture'),
+        hideShare: this.settings.get_boolean('privacy-hide-share'),
+        privacyMode: this.settings.get_boolean('privacy-mode'),
+        screenshotVisible,
+        recordingActive,
+        sharingActive,
+      }) ||
       (this.settings.get_boolean('hide-fullscreen') && !!monitor.inFullscreen);
     this.bar.setFullscreen(!hide && !!monitor?.inFullscreen, monitor);
     if (hide !== this.hidden) {
@@ -994,6 +1076,7 @@ export class Notch {
         this.card.lyrics(lyrics, this.player?.source ?? '', this.playerCount, split, lyricsEnabled);
         this.card.updateKaraoke(this.services.lyricPosition, media.length);
       }
+      this.card.setPlayerInfo(this.player?.source ?? '', this.player?.identity ?? '');
       this.card.update(media);
     }
     const wavesLive = this.card.waves.visible && !this.saving && motionAllowed();

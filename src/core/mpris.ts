@@ -34,6 +34,8 @@ export type Media = ReturnType<typeof metadata> & {
   loop?: LoopStatus;
   canShuffle?: boolean;
   canLoop?: boolean;
+  volume?: number;
+  canVolume?: boolean;
 };
 type Player = {
   name: string;
@@ -41,6 +43,7 @@ type Player = {
   playing: boolean;
   order: number;
   data?: Media;
+  identity?: string;
   stamp: number;
   rate: number;
   revision: number;
@@ -79,6 +82,10 @@ export class MprisController {
 
   get source() {
     return this.active?.name.slice(prefix.length).split('.')[0] ?? '';
+  }
+
+  get identity() {
+    return this.active?.identity ?? this.source;
   }
 
   cycle() {
@@ -209,6 +216,10 @@ export class MprisController {
                 ? player.data.toggle
                 : true;
           const nextLoopStatus = asLoop(changed.LoopStatus);
+          const nextVolume =
+            typeof changed.Volume === 'number' && Number.isFinite(changed.Volume)
+              ? clamp(changed.Volume, 0, 1)
+              : player.data.volume;
           player.data = {
             ...player.data,
             ...(nextSong ?? {}),
@@ -223,6 +234,10 @@ export class MprisController {
             canShuffle: typeof changed.Shuffle === 'boolean' ? true : player.data.canShuffle,
             loop: nextLoopStatus ?? player.data.loop,
             canLoop: nextLoopStatus !== undefined ? true : player.data.canLoop,
+            volume: nextVolume,
+            canVolume:
+              (typeof changed.Volume === 'number' && Number.isFinite(changed.Volume)) ||
+              player.data.canVolume,
           };
           player.scope.cancel('sync');
           this.publish();
@@ -277,6 +292,24 @@ export class MprisController {
 
   private async refresh(player: Player) {
     const revision = ++player.revision;
+    if (player.identity === undefined) {
+      player.identity = '';
+      void this.call(
+        player,
+        'Get',
+        new GLib.Variant('(ss)', ['org.mpris.MediaPlayer2', 'Identity']),
+        props,
+      )
+        .then((res) => {
+          if (player.scope.closed) return;
+          const [inner] = res.deepUnpack<[GLib.Variant]>();
+          const val = inner?.deepUnpack?.();
+          if (typeof val === 'string') player.identity = val;
+        })
+        .catch(() => {
+          /* Optional property. */
+        });
+    }
     try {
       const result = await this.call(player, 'GetAll', new GLib.Variant('(s)', [iface]), props);
       if (player.scope.closed || revision !== player.revision) return;
@@ -291,6 +324,7 @@ export class MprisController {
       player.rate = Number(p.Rate ?? 1);
       player.failures = 0;
       const loopStatus = asLoop(p.LoopStatus);
+      const hasVolume = typeof p.Volume === 'number' && Number.isFinite(p.Volume);
       player.data =
         p.PlaybackStatus === 'Stopped'
           ? undefined
@@ -306,6 +340,8 @@ export class MprisController {
               canShuffle: typeof p.Shuffle === 'boolean',
               loop: loopStatus,
               canLoop: loopStatus !== undefined,
+              volume: hasVolume ? clamp(p.Volume as number, 0, 1) : undefined,
+              canVolume: hasVolume,
             };
     } catch {
       // A player can exit while replying or export the interface after acquiring its name.
@@ -339,7 +375,16 @@ export class MprisController {
   }
 
   async control(
-    method: 'PlayPause' | 'Pause' | 'Next' | 'Previous' | 'SetPosition' | 'Seek' | 'Shuffle' | 'Loop',
+    method:
+      | 'PlayPause'
+      | 'Pause'
+      | 'Next'
+      | 'Previous'
+      | 'SetPosition'
+      | 'Seek'
+      | 'Shuffle'
+      | 'Loop'
+      | 'Volume',
     value = 0,
   ) {
     const p = this.active;
@@ -370,6 +415,12 @@ export class MprisController {
         'LoopStatus',
         new GLib.Variant('s', nextLoop(p.data.loop)),
       ]);
+    } else if (method === 'Volume') {
+      if (!p.data.canVolume) return;
+      const next = clamp(value, 0, 1);
+      dbusMethod = 'Set';
+      targetIface = props;
+      args = new GLib.Variant('(ssv)', [iface, 'Volume', new GLib.Variant('d', next)]);
     }
     try {
       await this.call(p, dbusMethod, args, targetIface);

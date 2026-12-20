@@ -1,6 +1,7 @@
 import {clientType, column, launchTray, motionAllowed} from './compat';
 import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
+import GLib from 'gi://GLib';
 import {frostLayer, setFrost} from './frost';
 import Gio from 'gi://Gio';
 import {TrayChannel} from '../core/channel';
@@ -11,6 +12,10 @@ import {mergeFiles, validText, type SurfaceTone, type TrayMessage} from '../core
 import {fallbackTint, paint} from '../core/surface';
 import {ClipboardHistory} from '../core/clipboard';
 import {action, listButton, icon, label, copy, iconButton, row, scrollable, space, stack} from './widgets';
+
+function shelfPath() {
+  return GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai', 'shelf.json']);
+}
 
 export class QuickShelf {
   readonly actor = new St.BoxLayout({...column, style_class: 'mirai-shelf-content'});
@@ -27,6 +32,7 @@ export class QuickShelf {
   private frost?: St.Widget;
   private backdrop?: St.Widget;
   private revealed = false;
+  private loaded = false;
   private fileLabel = label('File tray', 'mirai-title');
   private fileRow = listButton(
     'Open file shelf',
@@ -101,6 +107,82 @@ export class QuickShelf {
     this.configure();
   }
 
+  private syncLabel() {
+    const count = this.files.length + this.texts.length;
+    this.fileLabel.text = count ? 'File tray  ·  ' + count : 'File tray';
+  }
+
+  private loadShelf() {
+    if (this.loaded) return;
+    this.loaded = true;
+    const path = shelfPath();
+    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return;
+    try {
+      const [ok, raw] = GLib.file_get_contents(path);
+      if (!ok) return;
+      const data = JSON.parse(new TextDecoder().decode(raw)) as {files?: unknown; texts?: unknown};
+      const rawFiles = Array.isArray(data.files) ? (data.files as string[]) : [];
+      this.files = mergeFiles([], rawFiles).filter((uri) => {
+        try {
+          return Gio.File.new_for_uri(uri).query_exists(null);
+        } catch {
+          return false;
+        }
+      });
+      this.texts = Array.isArray(data.texts)
+        ? [...new Set(data.texts.filter(validText))].slice(0, 32)
+        : [];
+      this.syncLabel();
+    } catch {
+      this.files = [];
+      this.texts = [];
+    }
+  }
+
+  private saveShelf() {
+    try {
+      const path = shelfPath();
+      if (!this.files.length && !this.texts.length) {
+        if (GLib.file_test(path, GLib.FileTest.EXISTS)) Gio.File.new_for_path(path).delete(null);
+        return;
+      }
+      GLib.mkdir_with_parents(GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai']), 0o700);
+      GLib.file_set_contents(
+        path,
+        new TextEncoder().encode(JSON.stringify({files: this.files, texts: this.texts})),
+      );
+    } catch {
+      /* Shelf persistence is best-effort. */
+    }
+  }
+
+  private wipeShelf() {
+    try {
+      const path = shelfPath();
+      if (GLib.file_test(path, GLib.FileTest.EXISTS)) Gio.File.new_for_path(path).delete(null);
+    } catch {
+      /* Ignore cleanup errors. */
+    }
+  }
+
+  private pasteToFocused() {
+    this.life.after('paste', 120, () => {
+      if (this.life.closed) return;
+      try {
+        const backend = global.stage.context?.get_backend() ?? Clutter.get_default_backend();
+        const seat = backend.get_default_seat();
+        const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const nowUs = GLib.get_monotonic_time();
+        keyboard.notify_keyval(nowUs, Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(nowUs + 1000, Clutter.KEY_v, Clutter.KeyState.PRESSED);
+        keyboard.notify_keyval(nowUs + 2000, Clutter.KEY_v, Clutter.KeyState.RELEASED);
+        keyboard.notify_keyval(nowUs + 3000, Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+      } catch {
+        /* Virtual input may be unavailable on restricted seats. */
+      }
+    });
+  }
+
   recognized(text: string) {
     if (!this.ocrButton.visible) return;
     if (text) this.ocrNotice.hide();
@@ -134,8 +216,13 @@ export class QuickShelf {
       this.closeTray();
       this.files = [];
       this.texts = [];
+      this.loaded = false;
+      this.wipeShelf();
       this.fileLabel.text = 'File tray';
-    } else this.updateTray('history');
+    } else {
+      this.loadShelf();
+      this.updateTray('full');
+    }
   }
 
   setSurface(color: string, glass: boolean, tone: SurfaceTone = 'dark') {
@@ -207,6 +294,7 @@ export class QuickShelf {
         enabled: this.history.enabled,
         history: this.history.ordered,
         pinned: this.history.pinned,
+        images: this.history.imageRecord,
         paused: this.history.paused,
         showHistory,
       });
@@ -217,9 +305,11 @@ export class QuickShelf {
       tone: this.tone,
       files: this.files,
       texts: this.texts,
+      autoRemove: this.settings.get_boolean('shelf-auto-remove'),
       enabled: this.history.enabled,
       history: this.history.ordered,
       pinned: this.history.pinned,
+      images: this.history.imageRecord,
       paused: this.history.paused,
       showHistory,
     });
@@ -230,11 +320,37 @@ export class QuickShelf {
     else if ('files' in message) {
       this.files = mergeFiles([], message.files);
       this.texts = [...new Set(message.texts.filter(validText))].slice(0, 32);
-      const count = this.files.length + this.texts.length;
-      this.fileLabel.text = count ? 'File tray  ·  ' + count : 'File tray';
-    } else if ('copy' in message && validText(message.copy)) copy(message.copy);
-    else if ('pin' in message && validText(message.pin)) this.history.togglePin(message.pin);
+      this.syncLabel();
+      this.saveShelf();
+    } else if ('copyImage' in message) {
+      const meta = this.history.imageMeta(message.copyImage);
+      if (meta && GLib.file_test(meta.path, GLib.FileTest.IS_REGULAR)) {
+        try {
+          const [ok, bytes] = GLib.file_get_contents(meta.path);
+          if (ok && bytes.length) {
+            St.Clipboard.get_default().set_content(
+              St.ClipboardType.CLIPBOARD,
+              meta.mime,
+              new GLib.Bytes(bytes),
+            );
+            if (message.closeAfter) {
+              this.close();
+              if (this.settings.get_boolean('clipboard-paste')) this.pasteToFocused();
+            }
+          }
+        } catch {
+          /* Ignore unreadable image files. */
+        }
+      }
+    } else if ('copy' in message && validText(message.copy)) {
+      copy(message.copy);
+      if (message.closeAfter) {
+        this.close();
+        if (this.settings.get_boolean('clipboard-paste')) this.pasteToFocused();
+      }
+    } else if ('pin' in message) this.history.togglePin(message.pin);
     else if ('pause' in message) this.history.setPaused(!!message.pause);
+    else if ('autoRemove' in message) this.settings.set_boolean('shelf-auto-remove', !!message.autoRemove);
     else if ('view' in message) this.viewingHistory = message.view === 'history';
     else if ('clear' in message) this.history.clear();
     else if ('remove' in message) this.history.clear(message.remove);

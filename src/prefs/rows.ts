@@ -5,7 +5,7 @@ import Gtk from 'gi://Gtk';
 import {parseDate} from '../core/agenda';
 import {activities, allPages, pages, widgetIds, widgets} from '../core/pages';
 import {cities, methods, type Place} from '../core/prayer';
-import {Web} from '../core/web';
+import {aiEndpointUrl, Web} from '../core/web';
 import {checkRelease} from '../core/process';
 import {installedVersion, releasesUrl} from '../core/releases';
 import {control, linkAccount, locationRow} from './services';
@@ -171,9 +171,32 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   toggle(
     behavior,
     'privacy-hide-capture',
-    'Hide during screenshots',
-    'Automatically hide the notch while the GNOME screenshot tool is open',
+    'Hide during screenshots and recordings',
+    'Automatically hide the notch during GNOME screenshots or screen recordings',
   );
+  toggle(
+    behavior,
+    'privacy-hide-share',
+    'Hide during screen sharing',
+    'Automatically hide the notch while sharing your screen',
+  );
+  toggle(
+    behavior,
+    'privacy-mode',
+    'Privacy mode',
+    'Keep the notch hidden until you turn this off or press the shortcut',
+  );
+  const setupRow = new Adw.ActionRow({
+    title: 'Setup guide',
+    subtitle: 'Show the guided 3-step setup banner inside the Hub again',
+  });
+  setupRow.add_suffix(
+    control('Show in Hub', () => {
+      settings.set_boolean('onboarding-complete', false);
+      setupRow.subtitle = 'Open the Hub tab to run the setup guide.';
+    }),
+  );
+  behavior.add(setupRow);
   toggle(
     behavior,
     'battery-saver',
@@ -255,6 +278,12 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ['album', 'planet', 'sky', 'space', 'aurora', 'sunset', 'sakura'],
     ['Album artwork', 'Planet', 'Sky', 'Outer space', 'Aurora', 'Sunset', 'Sakura'],
   );
+  const appVolume = toggle(
+    media,
+    'media-app-volume',
+    'Prefer per-app media volume',
+    'Control the active player volume instead of system output when available',
+  );
   const visualizer = toggle(
     media,
     'enable-visualizer',
@@ -281,14 +310,26 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Side-by-side lyrics player',
     'Place playback controls on the left and larger synced lyrics on the right.',
   );
+  const autoRemove = toggle(
+    media,
+    'shelf-auto-remove',
+    'Auto-remove after drag',
+    'Remove staged shelf files or text after dragging them to another app',
+  );
   const clipboardToggle = toggle(
     media,
     'enable-clipboard',
     'Clipboard history',
-    'Saves copied text in memory until disabled or signed out. Sensitive text may be included.',
+    'Saves copied text and images locally so history and pins survive restarts. Turn off to clear stored data.',
   );
-  const historySize = spin(media, 'history-size', 'Recent texts', 5, 100, 5);
-  couple('enable-media', [mediaArt, visualizer, lyricsToggle]);
+  const clipboardPaste = toggle(
+    media,
+    'clipboard-paste',
+    'Auto-paste selected history',
+    'Press Ctrl+V automatically after selecting a clipboard item with Enter',
+  );
+  const historySize = spin(media, 'history-size', 'Recent items', 5, 100, 5);
+  couple('enable-media', [mediaArt, appVolume, visualizer, lyricsToggle]);
   couple('enable-lyrics', [compactLyrics, splitLyrics]);
   const syncCompactLyricsMode = () => {
     compactLyricsMode.sensitive =
@@ -299,7 +340,16 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     if (changed === 'enable-lyrics' || changed === 'compact-lyrics') syncCompactLyricsMode();
   });
   unbind.push(() => settings.disconnect(compactLyricsModeId));
-  couple('enable-shelf', [clipboardToggle, historySize]);
+  couple('enable-shelf', [autoRemove, clipboardToggle, historySize]);
+  const syncClipboardPaste = () => {
+    clipboardPaste.sensitive =
+      settings.get_boolean('enable-shelf') && settings.get_boolean('enable-clipboard');
+  };
+  syncClipboardPaste();
+  const clipboardPasteId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'enable-shelf' || changed === 'enable-clipboard') syncClipboardPaste();
+  });
+  unbind.push(() => settings.disconnect(clipboardPasteId));
 
   const daily = page('Daily', 'alarm-symbolic');
   const focus = group(daily, 'Pomodoro', 'Changing a duration or round length resets the current round.');
@@ -334,7 +384,8 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   couple('enable-tasks', [
     toggle(calendar, 'task-reminders', 'Remind me at the start and end of tasks'),
     toggle(calendar, 'manual-order', 'Manual task order'),
-    toggle(calendar, 'enable-calendar', 'Read Google Calendar', 'Add your secret iCal address under Services.'),
+    toggle(calendar, 'hide-all-day', 'Hide all-day events', 'Show only timed meetings and events in Tasks and Today'),
+    toggle(calendar, 'enable-calendar', 'Read iCal calendars', 'Add one or more HTTPS or webcal iCal feeds under Services.'),
     spin(calendar, 'calendar-lead', 'Before events (min)', 0, 120, 5),
   ]);
   const pair = group(
@@ -452,6 +503,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ],
     ['mirai-calendar', 'Calendar and tasks', ['enable-tasks'], false],
     ['mirai-focus', 'Focus timer', ['enable-timer'], false],
+    ['mirai-privacy', 'Privacy mode', [], false],
   ];
   for (const [key, name, deps, anyMode] of shortcutItems) {
     const row = new Adw.ActionRow({title: name});
@@ -551,10 +603,44 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   );
   couple('enable-ocr', [ocrLang]);
   const ai = linkAccount('gemini', settings, web);
-  select(ai, 'gemini-provider', 'Service', ['studio', 'vertex'], ['Google AI Studio', 'Vertex AI Express']);
-  validatedText(ai, 'gemini-model', 'Gemini model', (v) =>
+  select(
+    ai,
+    'gemini-provider',
+    'Service',
+    ['studio', 'vertex', 'ollama', 'openai'],
+    [
+      'Google AI Studio (Gemini)',
+      'Vertex AI Express (Gemini)',
+      'Local Ollama (OpenAI-compatible)',
+      'Cloud OpenAI-compatible',
+    ],
+  );
+  const geminiModel = validatedText(ai, 'gemini-model', 'Gemini model', (v) =>
     /^gemini-[a-zA-Z0-9._-]{1,100}$/.test(v) ? null : 'Invalid Gemini model name',
   );
+  const aiEndpoint = validatedText(ai, 'ai-endpoint', 'API endpoint URL', (v) => {
+    const provider = settings.get_string('gemini-provider');
+    if (provider !== 'ollama' && provider !== 'openai') return null;
+    try {
+      aiEndpointUrl(provider, v);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Invalid endpoint';
+    }
+  });
+  const aiModel = validatedText(ai, 'ai-model', 'Model ID (blank for default)', (v) =>
+    !v || /^[a-zA-Z0-9._:/-]{1,120}$/.test(v) ? null : 'Invalid model ID',
+  );
+  const syncAiFields = () => {
+    const provider = settings.get_string('gemini-provider');
+    const isGemini = provider === 'studio' || provider === 'vertex';
+    geminiModel.sensitive = isGemini;
+    aiEndpoint.sensitive = !isGemini;
+    aiModel.sensitive = !isGemini;
+  };
+  syncAiFields();
+  const aiProviderId = settings.connect('changed::gemini-provider', syncAiFields);
+  unbind.push(() => settings.disconnect(aiProviderId));
   text(ai, 'translate-to', 'Translate into');
   services.add(ai);
   services.add(linkAccount('calendar', settings, web));
