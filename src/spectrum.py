@@ -136,6 +136,22 @@ def stop(*_args):
     loop.quit()
 
 
+def extract_magnitudes(struct):
+    try:
+        vals = struct.get_value('magnitude')
+        if isinstance(vals, (list, tuple)):
+            return [float(x) for x in vals]
+        size = Gst.ValueList.get_size(vals)
+        if size >= 28:
+            return [float(Gst.ValueList.get_value(vals, i)) for i in range(size)]
+    except Exception:
+        pass
+    match = MAG_RE.search(struct.to_string())
+    if not match:
+        return None
+    return [float(x) for x in match.group(1).split(',')]
+
+
 def on_message(_bus, msg):
     global peak_db
     if msg.type == Gst.MessageType.ERROR or msg.type == Gst.MessageType.EOS:
@@ -146,11 +162,8 @@ def on_message(_bus, msg):
     struct = msg.get_structure()
     if not struct or struct.get_name() != 'spectrum':
         return
-    match = MAG_RE.search(struct.to_string())
-    if not match:
-        return
-    bins = [float(x) for x in match.group(1).split(',')]
-    if len(bins) < 28:
+    bins = extract_magnitudes(struct)
+    if not bins or len(bins) < 28:
         return
     raw = [max(bins[lo:hi]) for lo, hi in GROUPS]
     frame_peak = max(raw)

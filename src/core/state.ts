@@ -1,7 +1,14 @@
 import type {Page} from './pages';
-export type HudKind = 'volume' | 'brightness' | 'battery' | 'notification' | 'keyboard';
+export type HudKind =
+  | 'volume'
+  | 'brightness'
+  | 'keyboard-backlight'
+  | 'microphone'
+  | 'battery'
+  | 'notification'
+  | 'keyboard';
 export type Tab = Page;
-export type View = Tab | HudKind | 'idle' | 'media' | 'focus';
+export type View = Tab | HudKind | 'idle' | 'media' | 'focus' | 'meeting';
 const states = [
   'live',
   'idle',
@@ -25,9 +32,10 @@ export function view(s: {
   hud: HudKind | null;
   media: boolean;
   focus: boolean;
+  meeting?: boolean;
 }): View {
   if (s.debug !== 'live') return s.debug;
-  return s.hud ?? s.tab ?? (s.focus ? 'focus' : s.media ? 'media' : 'idle');
+  return s.hud ?? s.tab ?? (s.focus ? 'focus' : s.meeting ? 'meeting' : s.media ? 'media' : 'idle');
 }
 
 export type Power = {state: number; percent: number; seconds?: number};
@@ -87,6 +95,22 @@ export function needsMediaClock(input: {
   return input.state === 'media' && input.compactLyrics && input.lyricsEnabled && (input.hasLyrics ?? true);
 }
 
+export type PrivacyHideReason = 'none' | 'manual' | 'capture' | 'share';
+
+export function privacyHideReason(input: {
+  hideCapture: boolean;
+  hideShare: boolean;
+  privacyMode: boolean;
+  screenshotVisible: boolean;
+  recordingActive: boolean;
+  sharingActive: boolean;
+}): PrivacyHideReason {
+  if (input.privacyMode) return 'manual';
+  if (input.hideCapture && (input.screenshotVisible || input.recordingActive)) return 'capture';
+  if (input.hideShare && input.sharingActive) return 'share';
+  return 'none';
+}
+
 export function shouldHideForPrivacy(input: {
   hideCapture: boolean;
   hideShare: boolean;
@@ -95,10 +119,25 @@ export function shouldHideForPrivacy(input: {
   recordingActive: boolean;
   sharingActive: boolean;
 }) {
-  if (input.privacyMode) return true;
-  if (input.hideCapture && (input.screenshotVisible || input.recordingActive)) return true;
-  if (input.hideShare && input.sharingActive) return true;
-  return false;
+  return privacyHideReason(input) !== 'none';
+}
+
+export function needsAudioSpectrum(input: {
+  playing: boolean;
+  enabled: boolean;
+  hidden: boolean;
+  saving: boolean;
+  motion: boolean;
+  debug: Debug;
+  wavesVisible: boolean;
+  transientHud: boolean;
+  compactLyricsVisible: boolean;
+  ringVisible: boolean;
+}) {
+  if (!input.playing || !input.enabled || input.hidden || input.saving || !input.motion || input.debug !== 'live')
+    return false;
+  if (input.wavesVisible) return true;
+  return input.transientHud && !input.compactLyricsVisible && !input.ringVisible;
 }
 
 const streamAliases: Record<string, string[]> = {

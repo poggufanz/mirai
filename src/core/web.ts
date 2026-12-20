@@ -22,7 +22,21 @@ export type RequestOptions = {
   cache?: HttpCache;
 };
 
-export class WebError extends Error {}
+export type WebRecovery = 'config' | 'retry';
+
+export class WebError extends Error {
+  constructor(
+    message: string,
+    readonly recovery?: WebRecovery,
+  ) {
+    super(message);
+  }
+}
+
+export function statusRecovery(status: number): WebRecovery {
+  if (status === 400 || status === 401 || status === 403) return 'config';
+  return 'retry';
+}
 
 // Do not include URLs, keys, response bodies or transport errors in logs.
 export function networkStatus(status: number) {
@@ -96,9 +110,10 @@ export async function readEvents(
 const studio = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const vertex = 'https://aiplatform.googleapis.com/v1/publishers/google/models/';
 export function modelUrl(name: string, provider = 'studio') {
-  if (!/^gemini-[a-zA-Z0-9._-]{1,100}$/.test(name)) throw new WebError('Choose a valid Gemini model name.');
+  if (!/^gemini-[a-zA-Z0-9._-]{1,100}$/.test(name))
+    throw new WebError('Choose a valid Gemini model name.', 'config');
   if (provider === 'vertex') return vertex + (name === 'gemini-flash-latest' ? 'gemini-3.8-flash' : name);
-  if (provider !== 'studio') throw new WebError('Select a Gemini provider.');
+  if (provider !== 'studio') throw new WebError('Select a Gemini provider.', 'config');
   return studio + name;
 }
 
@@ -108,17 +123,17 @@ export function aiEndpointUrl(provider: string, endpoint: string): string {
     const base = trimmed || 'http://127.0.0.1:11434/v1';
     const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
     if (!isLoopbackUrl(url))
-      throw new WebError('Use a local http://127.0.0.1 or http://localhost address for Ollama.');
+      throw new WebError('Use a local http://127.0.0.1 or http://localhost address for Ollama.', 'config');
     return url;
   }
   if (provider === 'openai') {
     const base = trimmed || 'https://api.openai.com/v1';
     const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
     if (!publicHttpsHost(url))
-      throw new WebError('Use a public HTTPS endpoint for OpenAI-compatible APIs.');
+      throw new WebError('Use a public HTTPS endpoint for OpenAI-compatible APIs.', 'config');
     return url;
   }
-  throw new WebError('Select an AI provider.');
+  throw new WebError('Select an AI provider.', 'config');
 }
 
 export function calendarLink(url: string) {
@@ -130,7 +145,7 @@ export class Web {
   private session = new Soup.Session({
     timeout: 25,
     idle_timeout: 30,
-    user_agent: 'Mirai/2.9 (GNOME Shell; https://github.com/poggufanz/mirai)',
+    user_agent: 'Mirai/2.10 (GNOME Shell; https://github.com/poggufanz/mirai)',
   });
   private ephemeral = new Set<Soup.Session>();
   private running = new Map<string, Gio.Cancellable>();
@@ -145,7 +160,7 @@ export class Web {
     id: string,
     work: (cancel: Gio.Cancellable) => Promise<T>,
     done: (value: T) => void,
-    failed: (message: string) => void,
+    failed: (message: string, recovery?: WebRecovery) => void,
   ) {
     if (this.closed) return;
     this.cancel(id);
@@ -155,7 +170,8 @@ export class Web {
       const result = await work(cancel);
       if (!cancel.is_cancelled()) done(result);
     } catch (error) {
-      if (!cancel.is_cancelled()) failed(messageFor(error));
+      if (!cancel.is_cancelled())
+        failed(messageFor(error), error instanceof WebError ? (error.recovery ?? 'retry') : 'retry');
     } finally {
       if (this.running.get(id) === cancel) this.running.delete(id);
     }
@@ -198,7 +214,7 @@ export class Web {
         remote_connectable: pinned,
         timeout: 25,
         idle_timeout: 5,
-        user_agent: 'Mirai/2.9 (GNOME Shell; https://github.com/poggufanz/mirai)',
+        user_agent: 'Mirai/2.10 (GNOME Shell; https://github.com/poggufanz/mirai)',
       });
       this.ephemeral.add(activeSession);
       isEphemeral = true;
@@ -234,7 +250,7 @@ export class Web {
           this.ephemeral.delete(activeSession);
           activeSession.abort();
         }
-        throw new WebError('Check your Gemini key.');
+        throw new WebError('Check your Gemini key.', 'config');
       }
       msg.get_request_headers().append('x-goog-api-key', options.key);
     }
@@ -250,7 +266,7 @@ export class Web {
           this.ephemeral.delete(activeSession);
           activeSession.abort();
         }
-        throw new WebError('Check your API key.');
+        throw new WebError('Check your API key.', 'config');
       }
       msg.get_request_headers().append('Authorization', 'Bearer ' + options.bearer);
     }
@@ -292,7 +308,8 @@ export class Web {
           return new Uint8Array();
         }
       }
-      if (msg.status_code !== 200) throw new WebError(networkStatus(msg.status_code));
+      if (msg.status_code !== 200)
+        throw new WebError(networkStatus(msg.status_code), statusRecovery(msg.status_code));
       const max = options.maxBytes ?? 1024 * 1024;
       const tooLarge = () => new WebError('The response was too large.');
       if (headers.get_content_length() > max) throw tooLarge();

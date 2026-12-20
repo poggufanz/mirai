@@ -36,6 +36,11 @@ export type Media = ReturnType<typeof metadata> & {
   canLoop?: boolean;
   volume?: number;
   canVolume?: boolean;
+  rate?: number;
+  minRate?: number;
+  maxRate?: number;
+  canRaise?: boolean;
+  desktopEntry?: string;
 };
 type Player = {
   name: string;
@@ -44,6 +49,10 @@ type Player = {
   order: number;
   data?: Media;
   identity?: string;
+  canRaise?: boolean;
+  desktopEntry?: string;
+  minRate?: number;
+  maxRate?: number;
   stamp: number;
   rate: number;
   revision: number;
@@ -238,6 +247,17 @@ export class MprisController {
             canVolume:
               (typeof changed.Volume === 'number' && Number.isFinite(changed.Volume)) ||
               player.data.canVolume,
+            rate: player.rate,
+            minRate:
+              typeof changed.MinimumRate === 'number' && Number.isFinite(changed.MinimumRate)
+                ? changed.MinimumRate
+                : player.data.minRate,
+            maxRate:
+              typeof changed.MaximumRate === 'number' && Number.isFinite(changed.MaximumRate)
+                ? changed.MaximumRate
+                : player.data.maxRate,
+            canRaise: player.canRaise,
+            desktopEntry: player.desktopEntry,
           };
           player.scope.cancel('sync');
           this.publish();
@@ -296,18 +316,27 @@ export class MprisController {
       player.identity = '';
       void this.call(
         player,
-        'Get',
-        new GLib.Variant('(ss)', ['org.mpris.MediaPlayer2', 'Identity']),
+        'GetAll',
+        new GLib.Variant('(s)', ['org.mpris.MediaPlayer2']),
         props,
       )
         .then((res) => {
           if (player.scope.closed) return;
-          const [inner] = res.deepUnpack<[GLib.Variant]>();
-          const val = inner?.deepUnpack?.();
-          if (typeof val === 'string') player.identity = val;
+          const [base] = res.recursiveUnpack<[Record<string, unknown>]>();
+          if (typeof base.Identity === 'string') player.identity = base.Identity;
+          if (typeof base.CanRaise === 'boolean') player.canRaise = base.CanRaise;
+          if (typeof base.DesktopEntry === 'string') player.desktopEntry = base.DesktopEntry;
+          if (player.data) {
+            player.data = {
+              ...player.data,
+              canRaise: player.canRaise,
+              desktopEntry: player.desktopEntry,
+            };
+            this.publish();
+          }
         })
         .catch(() => {
-          /* Optional property. */
+          /* Optional base interface properties. */
         });
     }
     try {
@@ -322,6 +351,8 @@ export class MprisController {
       player.playing = playing;
       player.stamp = now();
       player.rate = Number(p.Rate ?? 1);
+      if (typeof p.MinimumRate === 'number' && Number.isFinite(p.MinimumRate)) player.minRate = p.MinimumRate;
+      if (typeof p.MaximumRate === 'number' && Number.isFinite(p.MaximumRate)) player.maxRate = p.MaximumRate;
       player.failures = 0;
       const loopStatus = asLoop(p.LoopStatus);
       const hasVolume = typeof p.Volume === 'number' && Number.isFinite(p.Volume);
@@ -342,6 +373,11 @@ export class MprisController {
               canLoop: loopStatus !== undefined,
               volume: hasVolume ? clamp(p.Volume as number, 0, 1) : undefined,
               canVolume: hasVolume,
+              rate: player.rate,
+              minRate: player.minRate,
+              maxRate: player.maxRate,
+              canRaise: player.canRaise,
+              desktopEntry: player.desktopEntry,
             };
     } catch {
       // A player can exit while replying or export the interface after acquiring its name.
@@ -384,7 +420,9 @@ export class MprisController {
       | 'Seek'
       | 'Shuffle'
       | 'Loop'
-      | 'Volume',
+      | 'Volume'
+      | 'Rate'
+      | 'Raise',
     value = 0,
   ) {
     const p = this.active;
@@ -421,6 +459,18 @@ export class MprisController {
       dbusMethod = 'Set';
       targetIface = props;
       args = new GLib.Variant('(ssv)', [iface, 'Volume', new GLib.Variant('d', next)]);
+    } else if (method === 'Rate') {
+      const lo = p.data.minRate ?? 1;
+      const hi = p.data.maxRate ?? 1;
+      if (lo >= hi) return;
+      const next = clamp(value, lo, hi);
+      dbusMethod = 'Set';
+      targetIface = props;
+      args = new GLib.Variant('(ssv)', [iface, 'Rate', new GLib.Variant('d', next)]);
+    } else if (method === 'Raise') {
+      if (!p.data.canRaise) return;
+      targetIface = 'org.mpris.MediaPlayer2';
+      dbusMethod = 'Raise';
     }
     try {
       await this.call(p, dbusMethod, args, targetIface);

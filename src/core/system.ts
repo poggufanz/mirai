@@ -37,7 +37,29 @@ type Osd51 = {
 };
 type Tray51 = typeof Main.messageTray & {_bannerBin: St.Widget; _notification: Notification | null};
 
-export function meter(kind: 'volume' | 'brightness', level: number, muted = false): Hud {
+export function meter(
+  kind: 'volume' | 'brightness' | 'keyboard-backlight' | 'microphone',
+  level: number,
+  muted = false,
+): Hud {
+  if (kind === 'keyboard-backlight') {
+    return {
+      kind,
+      icon: 'keyboard-brightness-symbolic',
+      title: 'Key backlight',
+      detail: Math.round(level * 100) + '%',
+      level,
+    };
+  }
+  if (kind === 'microphone') {
+    return {
+      kind,
+      icon: muted || !level ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic',
+      title: 'Microphone',
+      detail: muted || !level ? 'Muted' : Math.round(level * 100) + '%',
+      level,
+    };
+  }
   const audio = kind === 'volume';
   const band = muted || !level ? 'muted' : level < 0.34 ? 'low' : level < 0.67 ? 'medium' : 'high';
   return {
@@ -52,6 +74,7 @@ export function meter(kind: 'volume' | 'brightness', level: number, muted = fals
 export class SystemController {
   private scope = new Lifetime();
   private sink = new Lifetime();
+  private sourceSink = new Lifetime();
   private restoreBanner?: () => void;
 
   constructor(
@@ -76,14 +99,30 @@ export class SystemController {
             ? 'volume'
             : name?.startsWith('display-brightness')
               ? 'brightness'
-              : null;
-          if (kind && level !== null && level >= 0 && show(meter(kind, level, name.includes('muted'))))
+              : name?.startsWith('keyboard-brightness')
+                ? 'keyboard-backlight'
+                : name?.startsWith('microphone-sensitivity-') || name?.startsWith('audio-input-microphone')
+                  ? 'microphone'
+                  : null;
+          if (kind === 'microphone') {
+            const muted = name.includes('muted');
+            const norm = level !== null && level >= 0 ? level : muted ? 0 : 1;
+            if (show(meter(kind, norm, muted))) return;
+          } else if (kind && level !== null && level >= 0 && show(meter(kind, level, name.includes('muted')))) {
             return;
+          }
           original.call(manager, index, icon, label, level, max);
         },
     );
 
-    const mixer = getMixerControl();
+    const mixer = getMixerControl() as ReturnType<typeof getMixerControl> & {
+      get_default_source?(): {
+        is_muted: boolean;
+        volume: number;
+        connect(s: string, cb: () => void): number;
+        disconnect(id: number): void;
+      } | null;
+    };
     const connectSink = () => {
       this.sink.close();
       this.sink = new Lifetime();
@@ -91,14 +130,32 @@ export class SystemController {
       if (!stream) return;
       const update = () =>
         this.sink.after('volume', 30, () => {
-          const level = stream.is_muted ? 0 : stream.volume / mixer.get_vol_max_norm();
+          const maxVol = mixer.get_vol_max_norm();
+          if (!maxVol) return;
+          const level = stream.is_muted ? 0 : stream.volume / maxVol;
           this.show(meter('volume', level, stream.is_muted));
         });
       for (const key of ['volume', 'is-muted'] as const)
         this.sink.signal(stream, stream.connect(`notify::${key}`, update));
     };
+    const connectSource = () => {
+      this.sourceSink.close();
+      this.sourceSink = new Lifetime();
+      const stream = mixer.get_default_source?.();
+      if (!stream) return;
+      const update = () =>
+        this.sourceSink.after('mic', 30, () => {
+          const maxVol = mixer.get_vol_max_norm();
+          if (!maxVol) return;
+          const level = stream.is_muted ? 0 : stream.volume / maxVol;
+          this.show(meter('microphone', level, stream.is_muted));
+        });
+      this.sourceSink.signal(stream, stream.connect('notify::is-muted', update));
+    };
     this.scope.signal(mixer, mixer.connect('default-sink-changed', connectSink));
+    this.scope.signal(mixer, mixer.connect('default-source-changed', connectSource));
     connectSink();
+    connectSource();
     this.watchBanners();
     this.watchKeyboard();
   }
@@ -200,6 +257,7 @@ export class SystemController {
   stop() {
     this.releaseBanner();
     this.sink.close();
+    this.sourceSink.close();
     this.scope.close();
   }
 }

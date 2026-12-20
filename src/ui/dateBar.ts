@@ -1,5 +1,6 @@
 import Cairo from 'gi://cairo';
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 
 type CairoSurface = {getWidth(): number; getHeight(): number};
 type CairoGradient = {addColorStopRGBA(offset: number, r: number, g: number, b: number, a: number): void};
@@ -72,6 +73,19 @@ export class DateBar {
   private hudReadout = new St.BoxLayout({style_class: 'mirai-hud', y_align: center, x_align: center});
   private hudDetail = label('', 'mirai-caption');
   private meter = new BarLevel({y_align: center});
+  private meetingBox = new St.BoxLayout({
+    style_class: 'mirai-meeting-chip',
+    y_align: center,
+    x_align: center,
+    visible: false,
+  });
+  private meetingIcon = icon('camera-web-symbolic', 14);
+  private meetingTitle = label('', 'mirai-label');
+  private meetingTime = label('', 'mirai-caption');
+  private meetingLink = '';
+  private meetingActive = false;
+  private overlayClock = label('', 'mirai-fullscreen-clock');
+  private dateInHost = true;
   shoulder = 0;
   private drawerSpan = 0;
   private radius = 0;
@@ -79,10 +93,12 @@ export class DateBar {
   private active = false;
   private alive = true;
   private fullscreen = false;
+  private fsInFullscreen = true;
   private fsMonitor = Main.layoutManager.primaryMonitor;
   private onAlign?: () => void;
   private paintKey = '';
   private sizeKey = '';
+  private ringKey = '';
   private lastClockWidth = -1;
 
   constructor(
@@ -93,6 +109,11 @@ export class DateBar {
     this.hudBox.add_child(this.hudTitle);
     this.hudReadout.add_child(this.meter);
     this.hudReadout.add_child(this.hudDetail);
+    this.meetingBox.add_child(this.meetingIcon);
+    this.meetingBox.add_child(this.meetingTitle);
+    this.meetingTitle.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
+    this.meetingTime.visible = false;
+    this.overlayClock.visible = false;
     this.meter.add_style_class_name('mirai-level');
     for (const text of [this.hudTitle, this.hudDetail])
       text.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
@@ -122,8 +143,8 @@ export class DateBar {
       this.life.close();
     });
     for (const [b, children] of [
-      [this.left, [this.utility, card.waves, this.hudBox, this.ring, this.lyricClip]],
-      [this.right, [this.music, card.small, this.time, this.hudReadout]],
+      [this.left, [this.utility, card.waves, this.hudBox, this.meetingBox, this.ring, this.lyricClip]],
+      [this.right, [this.music, card.small, this.time, this.meetingTime, this.hudReadout]],
     ] as const) {
       b.x_expand = true;
       b.y_align = Clutter.ActorAlign.FILL;
@@ -146,6 +167,7 @@ export class DateBar {
       });
     }
     this.row.add_child(this.left);
+    this.row.add_child(this.overlayClock);
     this.row.add_child(this.right);
     this.ring.connect('repaint', (area) => {
       const cr = area.get_context();
@@ -284,6 +306,7 @@ export class DateBar {
     life.signal(
       clock,
       clock.connect('notify::text', () => {
+        if (this.overlayClock.visible) this.overlayClock.text = (clock as St.Label).text ?? '';
         const w = Math.ceil(date.get_preferred_width(-1)[1]);
         if (w !== this.lastClockWidth) {
           this.lastClockWidth = w;
@@ -321,7 +344,13 @@ export class DateBar {
   private press(tab: Destination) {
     if (this.hud?.activate) this.hud.activate();
     else if (this.hud?.action) this.hud.action();
-    else this.open(tab);
+    else if (this.meetingActive && tab === 'tasks' && this.meetingLink) {
+      try {
+        Gio.AppInfo.launch_default_for_uri(this.meetingLink, null);
+      } catch {
+        this.open('tasks');
+      }
+    } else this.open(tab);
   }
 
   lyric(line: string, animate = true, expand = false) {
@@ -452,14 +481,26 @@ export class DateBar {
     hud?: Hud,
     ring?: number,
     ringPage?: Destination,
+    meeting?: {event: {title: string; link?: string}; live: boolean; minutesLeft: number},
   ) {
-    this.ring.visible = !this.line.visible && !hud && !focus && ring !== undefined;
+    const showMeeting = !hud && !focus && !this.line.visible && !!meeting;
+    this.meetingActive = showMeeting;
+    this.meetingLink = showMeeting ? (meeting?.event.link ?? '') : '';
+    this.meetingBox.visible = this.meetingTime.visible = showMeeting;
+    this.ring.visible = !this.line.visible && !hud && !focus && !showMeeting && ring !== undefined;
     if (this.ring.visible) {
-      this.progress = clamp(ring!, 0, 1);
+      const nextProgress = clamp(ring!, 0, 1);
       const factor = St.ThemeContext.get_for_stage(global.stage).scale_factor;
       const size = Math.min(20 * factor, Math.max(10, Main.layoutManager.panelBox.height - 4 * factor));
-      this.ring.set_size(size, size);
-      this.ring.queue_repaint();
+      const nextRingKey = nextProgress.toFixed(3) + '|' + size + '|' + this.appearance;
+      if (nextRingKey !== this.ringKey) {
+        this.ringKey = nextRingKey;
+        this.progress = nextProgress;
+        this.ring.set_size(size, size);
+        this.ring.queue_repaint();
+      }
+    } else {
+      this.ringKey = '';
     }
     const prevBannerState = this.mediaActive && !this.hud;
     this.hud = hud;
@@ -485,6 +526,25 @@ export class DateBar {
       if (detailChanged) pop(this.hudDetail, 1.045, 190);
       this.meter.visible = hud.level !== undefined;
       if (this.meter.visible) this.meter.value = clamp(hud.level!, 0, 1);
+      return;
+    }
+    if (showMeeting && meeting) {
+      this.card.waves.visible =
+        this.card.small.visible =
+        this.music.visible =
+        this.utility.visible =
+        this.time.visible =
+          false;
+      this.meetingIcon.icon_name = meeting.event.link ? 'camera-web-symbolic' : 'x-office-calendar-symbolic';
+      this.meetingTitle.text = this.left.accessible_name = meeting.event.title;
+      this.meetingTime.text = meeting.live
+        ? meeting.event.link
+          ? 'Live · Join'
+          : 'Live · ' + meeting.minutesLeft + 'm'
+        : 'in ' + meeting.minutesLeft + 'm';
+      this.right.accessible_name = meeting.event.link ? 'Join meeting' : 'Open calendar';
+      this.leftTab = 'tasks';
+      this.rightTab = 'tasks';
       return;
     }
     this.leftTab =
@@ -531,24 +591,44 @@ export class DateBar {
 
   // Mutter hides the whole panel in fullscreen. If the user opts in, keep the same
   // date control at the screen edge and return it to its original slot on exit.
-  setFullscreen(enabled: boolean, monitor = Main.layoutManager.primaryMonitor) {
-    if (enabled === this.fullscreen && (!enabled || this.fsMonitor === monitor)) return;
+  // For non-primary overlays outside fullscreen, keep dateMenu in the primary panel
+  // and display a synced clock label inside the overlay.
+  setFullscreen(enabled: boolean, monitor = Main.layoutManager.primaryMonitor, inFullscreen = true) {
+    if (
+      enabled === this.fullscreen &&
+      (!enabled || (this.fsMonitor === monitor && this.fsInFullscreen === inFullscreen))
+    )
+      return;
+    const secondaryOverlay =
+      enabled && !inFullscreen && !!monitor && monitor !== Main.layoutManager.primaryMonitor;
+    if (this.fullscreen) {
+      Main.layoutManager.removeChrome(this.host);
+      this.host.remove_style_class_name('mirai-fullscreen-clock');
+      this.host.height = -1;
+      this.host.set_fixed_position_set(false);
+      this.overlayClock.visible = false;
+      if (!this.dateInHost) {
+        this.date.container.set_child(null);
+        this.row.insert_child_at_index(this.date, 1);
+        this.dateInHost = true;
+      }
+      this.date.container.set_child(this.host);
+    }
     this.fsMonitor = monitor;
-    if (enabled === this.fullscreen) return;
+    this.fsInFullscreen = inFullscreen;
     this.fullscreen = enabled;
     this.host.remove_all_transitions();
     if (enabled) {
       this.date.container.set_child(null);
+      if (secondaryOverlay) {
+        this.row.remove_child(this.date);
+        this.date.container.set_child(this.date);
+        this.dateInHost = false;
+        this.overlayClock.text = (this.date.label_actor as St.Label | null)?.text ?? '';
+        this.overlayClock.visible = true;
+      }
       this.host.add_style_class_name('mirai-fullscreen-clock');
       Main.layoutManager.addChrome(this.host, {trackFullscreen: false, affectsStruts: false});
-    } else {
-      Main.layoutManager.removeChrome(this.host);
-      this.host.remove_style_class_name('mirai-fullscreen-clock');
-      this.host.height = -1;
-      // The fullscreen host used stage coordinates. St.Bin otherwise preserves
-      // that absolute X when it allocates its child back in the panel.
-      this.host.set_fixed_position_set(false);
-      this.date.container.set_child(this.host);
     }
   }
 
@@ -618,6 +698,7 @@ export class DateBar {
     this.active = false;
     this.paintKey = '';
     this.sizeKey = '';
+    this.ringKey = '';
     this.lastClockWidth = -1;
     this.stopLyricMarquee();
     this.calendar.hide();

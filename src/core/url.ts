@@ -70,18 +70,22 @@ export function isPublicIp(address: string) {
   if (v4) return isPublicIpv4(v4);
   const v6 = parseIpv6(clean);
   if (!v6) return false;
-  const [g0, g1, g2, g3, g4, g5, g6, g7] = v6;
-  const allZero6 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
-  if (allZero6 && g6 === 0 && (g7 === 0 || g7 === 1)) return false; // :: and ::1
-  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff)
+  const [g0, g1, g2] = v6;
+  const g5 = v6[5],
+    g6 = v6[6],
+    g7 = v6[7];
+  if (g0 === 0 && g1 === 0 && g2 === 0 && v6[3] === 0 && v6[4] === 0 && g5 === 0xffff)
     return isPublicIpv4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]); // ::ffff:0:0/96
-  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0)
-    return isPublicIpv4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]); // NAT64
-  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return false; // discard
-  if (g0 === 0x2001 && g1 === 0x0db8) return false; // documentation
-  if ((g0 & 0xfe00) === 0xfc00) return false; // fc00::/7 ULA
-  if ((g0 & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
-  if ((g0 & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && v6[3] === 0 && v6[4] === 0 && g5 === 0)
+    return isPublicIpv4([g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff]); // 64:ff9b::/96 NAT64
+  // Allowlist global unicast 2000::/3 only; reject non-public prefixes inside it.
+  if ((g0 & 0xe000) !== 0x2000) return false;
+  if (g0 === 0x2001 && g1 === 0) return false; // 2001::/32 Teredo
+  if (g0 === 0x2001 && g1 === 0x0002 && g2 === 0) return false; // 2001:2::/48 benchmarking
+  if (g0 === 0x2001 && ((g1 & 0xfff0) === 0x0010 || (g1 & 0xfff0) === 0x0020)) return false; // ORCHID / ORCHIDv2
+  if (g0 === 0x2001 && g1 === 0x0db8) return false; // 2001:db8::/32 documentation
+  if (g0 === 0x3fff && (g1 & 0xf000) === 0) return false; // 3fff::/20 documentation
+  if (g0 === 0x2002) return false; // 2002::/16 6to4
   return true;
 }
 

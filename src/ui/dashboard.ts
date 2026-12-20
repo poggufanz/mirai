@@ -7,11 +7,14 @@ import {
   day,
   daysBetween,
   decodeNotes,
+  filterNotes,
   moon,
   parseDate,
   shift,
   sortedTasks,
+  type QuickNote,
 } from '../core/agenda';
+import {formatTemp} from '../core/weather';
 import {Lifetime} from '../core/lifetime';
 import {isLightAppearance, normalizeAppearance} from '../core/surface';
 import {pop, slideIn} from './compat';
@@ -57,12 +60,15 @@ export class Dashboard {
   private section?: HubSection;
   private lastWater?: number;
   private notifFilter = '';
+  private noteQuery = '';
+  private deletedNoteUndo?: {item: QuickNote; index: number};
+  private todayScrollY = 0;
   private noteLife = new Lifetime();
   private flushNote?: () => void;
 
   constructor(
     private planner: Planner,
-    private services: Pick<Services, 'weather' | 'weatherStatus' | 'retryWeather'>,
+    private services: Pick<Services, 'weather' | 'weatherDetails' | 'weatherStatus' | 'retryWeather'>,
     private pomodoro: Focus,
     private open: (id: Activity, date?: string) => void,
     private power: () => Power | undefined,
@@ -241,6 +247,26 @@ export class Dashboard {
       toggleRow('privacy-hide-capture', 'Hide in screenshots & recordings', 'Conceal the notch while capturing');
       toggleRow('privacy-hide-share', 'Hide during screen sharing', 'Conceal during calls and shares');
       toggleRow('hover-expand', 'Open on hover', 'Expand when resting the pointer on the clock');
+      const currentStyle = s.get_string('appearance');
+      const styleRow = row(label('Style', 'mirai-label'), space());
+      for (const [id, name] of [
+        ['sky-solid', 'Sky Solid'],
+        ['sky-glass', 'Sky Glass'],
+        ['black', 'Black'],
+        ['glass', 'Glass'],
+      ] as const) {
+        styleRow.add_child(
+          action(
+            name,
+            () => {
+              s.set_string('appearance', id);
+              this.showSetup(step);
+            },
+            currentStyle === id ? 'mirai-chip mirai-primary' : 'mirai-chip',
+          ),
+        );
+      }
+      body.add_child(styleRow);
     } else if (step === 1) {
       toggleRow('enable-lyrics', 'Synced lyrics', 'Look up lyrics via LRCLIB');
       toggleRow('enable-clipboard', 'Clipboard history', 'Persist text and images locally');
@@ -254,7 +280,19 @@ export class Dashboard {
           true,
         ),
       );
-      body.add_child(row(action('Open Preferences', this.preferences, 'mirai-chip'), space()));
+      body.add_child(
+        row(
+          action(
+            'Open Preferences',
+            () => {
+              this.finishSetup();
+              this.preferences();
+            },
+            'mirai-chip',
+          ),
+          space(),
+        ),
+      );
     }
     view.add_child(body);
     const nav = row(
@@ -374,10 +412,11 @@ export class Dashboard {
       }
       case 'weather': {
         const weather = this.services.weather;
+        const unit = settings.get_string('weather-unit');
         return {
-          main: weather ? weather.degrees + '°C' : place.name,
+          main: weather ? formatTemp(weather.degrees, unit) : place.name,
           sub: weather
-            ? weather.description + '  ·  ' + weather.high + '° / ' + weather.low + '°'
+            ? weather.description + '  ·  ' + formatTemp(weather.high, unit) + ' / ' + formatTemp(weather.low, unit)
             : settings.get_boolean('enable-weather')
               ? this.services.weatherStatus || 'Getting forecast…'
               : 'Enable weather in Preferences',
@@ -405,11 +444,41 @@ export class Dashboard {
     const content = stack('mirai-card mirai-detail');
     content.add_child(label(tile.main, 'mirai-tile-title', true));
     content.add_child(label(tile.sub, 'mirai-label', true));
+    if (id === 'weather') {
+      const unit = this.planner.settings.get_string('weather-unit');
+      const details = this.services.weatherDetails;
+      if (details?.hourly.length) {
+        const hourlyRow = row();
+        hourlyRow.add_style_class_name('mirai-forecast-row');
+        for (const pt of details.hourly.slice(0, 4)) {
+          const slot = stack('mirai-forecast-slot');
+          slot.x_expand = true;
+          slot.add_child(label(clock(new Date(pt.time)), 'mirai-caption'));
+          slot.add_child(icon(pt.icon, 16));
+          slot.add_child(label(formatTemp(pt.degrees, unit), 'mirai-label'));
+          hourlyRow.add_child(slot);
+        }
+        content.add_child(hourlyRow);
+      }
+      if (details?.daily.length) {
+        const dailyList = stack('mirai-list');
+        for (const d of details.daily.slice(0, 5)) {
+          const line = row(
+            label(d.day, 'mirai-caption'),
+            space(),
+            icon(d.icon, 14),
+            label(formatTemp(d.high, unit) + ' / ' + formatTemp(d.low, unit), 'mirai-caption'),
+          );
+          dailyList.add_child(line);
+        }
+        content.add_child(dailyList);
+      }
+    }
     if (tile.more) content.add_child(label(tile.more, 'mirai-muted', true));
     view.add_child(content);
     const footer = row(space());
-    if (id === 'weather' && this.services.weatherStatus)
-      footer.add_child(action('Retry', () => this.services.retryWeather(), 'mirai-chip'));
+    if (id === 'weather')
+      footer.add_child(action('Refresh', () => this.services.retryWeather(), 'mirai-chip'));
     footer.add_child(action('Widget settings', this.preferences, 'mirai-chip'));
     view.add_child(footer);
   }
@@ -487,7 +556,15 @@ export class Dashboard {
     const note = this.planner.settings.get_string('note');
     if (note) list.add_child(label(note, 'mirai-note', true));
     for (const extra of decodeNotes(this.planner.settings.get_string('notes'))) {
-      if (extra.text) list.add_child(label(extra.text, 'mirai-note', true));
+      if (!extra.text && !extra.title) continue;
+      if (extra.title) {
+        const box = stack('mirai-note');
+        box.add_child(label(extra.title, 'mirai-label', true));
+        if (extra.text) box.add_child(label(extra.text, 'mirai-muted', true));
+        list.add_child(box);
+      } else {
+        list.add_child(label(extra.text, 'mirai-note', true));
+      }
     }
     list.add_child(label('Next seven days', 'mirai-muted'));
     const open = showTasks
@@ -552,7 +629,7 @@ export class Dashboard {
         );
       }
       const filterScroll = new St.ScrollView({
-        hscrollbar_policy: St.PolicyType.AUTOMATIC,
+        hscrollbar_policy: St.PolicyType.EXTERNAL,
         vscrollbar_policy: St.PolicyType.NEVER,
         overlay_scrollbars: true,
         x_expand: true,
@@ -595,22 +672,38 @@ export class Dashboard {
       }
       list.add_child(item);
     }
-    this.detailView.add_child(scrollable(list, 264));
+    const scroll = scrollable(list, 264);
+    const adj = list.vadjustment;
+    const savedY = this.todayScrollY;
+    this.noteLife.cancel('today-scroll');
+    adj.connect('notify::value', () => {
+      this.todayScrollY = adj.value;
+    });
+    if (savedY > 0) {
+      this.noteLife.after('today-scroll', 16, () => {
+        if (adj.upper > adj.page_size) adj.value = Math.min(savedY, adj.upper - adj.page_size);
+      });
+    }
+    this.detailView.add_child(scroll);
   }
 
-  private note(index = 0) {
+  note(index = 0) {
     if (this.editing) this.flushNote?.();
     this.show('today');
     this.editing = true;
     const s = this.planner.settings;
     const extras = decodeNotes(s.get_string('notes'));
     const safeIndex = index > 0 && index <= extras.length ? index : 0;
-    const initial = safeIndex === 0 ? s.get_string('note') : extras[safeIndex - 1].text;
+    const currentExtra = safeIndex > 0 ? extras[safeIndex - 1] : undefined;
+    const initial = safeIndex === 0 ? s.get_string('note') : currentExtra!.text;
+    const initialTitle = currentExtra?.title ?? '';
     this.detailView.destroy_all_children();
+    // Keep body editor as the first St.Entry in detailView.
     const editor = entry('Write a note', initial, 3000);
     editor.clutter_text.set_single_line_mode(false);
     editor.clutter_text.set_line_wrap(true);
     editor.add_style_class_name('mirai-note-editor');
+    let titleEntry: St.Entry | undefined;
     const persist = () => {
       const value = editor.text.trim();
       if (safeIndex === 0) {
@@ -618,8 +711,12 @@ export class Dashboard {
       } else {
         const next = decodeNotes(s.get_string('notes'));
         const item = next[safeIndex - 1];
-        if (item && item.text !== value) {
+        if (!item) return;
+        const nextTitle = titleEntry ? titleEntry.text.trim().slice(0, 120) : (item.title ?? '');
+        const normalizedTitle = nextTitle || undefined;
+        if (item.text !== value || item.title !== normalizedTitle) {
           item.text = value;
+          item.title = normalizedTitle;
           item.updated = Date.now();
           s.set_string('notes', JSON.stringify(next));
         }
@@ -641,7 +738,28 @@ export class Dashboard {
       space(),
       iconButton('Copy note', 'edit-copy-symbolic', () => copy(editor.text), 'mirai-small'),
     );
-    if (extras.length < 19) {
+    if (safeIndex > 0 && currentExtra) {
+      const pinned = !!currentExtra.pinned;
+      const pinBtn = iconButton(
+        pinned ? 'Unpin note' : 'Pin note',
+        'view-pin-symbolic',
+        () => {
+          this.noteLife.cancel('autosave');
+          persist();
+          const next = decodeNotes(s.get_string('notes'));
+          const item = next[safeIndex - 1];
+          if (item) {
+            item.pinned = !item.pinned;
+            s.set_string('notes', JSON.stringify(next));
+          }
+          this.note(safeIndex);
+        },
+        'mirai-small',
+      );
+      pinBtn.checked = pinned;
+      header.add_child(pinBtn);
+    }
+    if (extras.length < 49) {
       header.add_child(
         action(
           '+ New',
@@ -657,17 +775,25 @@ export class Dashboard {
         ),
       );
     }
-    if (safeIndex > 0) {
+    if (safeIndex > 0 && currentExtra) {
       header.add_child(
         iconButton(
           'Delete note',
           'user-trash-symbolic',
           () => {
             this.noteLife.cancel('autosave');
+            persist();
             this.flushNote = undefined;
             const next = decodeNotes(s.get_string('notes'));
-            next.splice(safeIndex - 1, 1);
+            const removed = next.splice(safeIndex - 1, 1)[0];
             s.set_string('notes', JSON.stringify(next));
+            if (removed) {
+              this.deletedNoteUndo = {item: removed, index: safeIndex - 1};
+              this.noteLife.after('note-undo', 6000, () => {
+                this.deletedNoteUndo = undefined;
+                if (this.editing) this.note(0);
+              });
+            }
             this.note(0);
           },
           'mirai-small',
@@ -676,27 +802,73 @@ export class Dashboard {
     }
     header.add_child(action('Save', close, 'mirai-primary'));
     this.detailView.add_child(header);
+    if (this.deletedNoteUndo) {
+      const undoBar = row(
+        label('Note deleted', 'mirai-caption'),
+        space(),
+        action(
+          'Undo',
+          () => {
+            const pending = this.deletedNoteUndo;
+            if (!pending) return;
+            this.noteLife.cancel('note-undo');
+            this.deletedNoteUndo = undefined;
+            const next = decodeNotes(s.get_string('notes'));
+            const at = Math.min(pending.index, next.length);
+            next.splice(at, 0, pending.item);
+            s.set_string('notes', JSON.stringify(next));
+            this.note(at + 1);
+          },
+          'mirai-chip',
+        ),
+      );
+      undoBar.add_style_class_name('mirai-card');
+      this.detailView.add_child(undoBar);
+    }
     this.detailView.add_child(editor);
-    if (extras.length > 0) {
-      const tabs = row();
-      tabs.add_style_class_name('mirai-note-tabs');
-      const allLabels = [s.get_string('note'), ...extras.map((n) => n.text)];
-      for (let i = 0; i < allLabels.length; i++) {
-        const title = (allLabels[i].replace(/\s+/g, ' ').trim() || (i === 0 ? 'Main note' : 'Note ' + (i + 1))).slice(
-          0,
-          16,
-        );
-        const tab = action(title, () => this.note(i), i === safeIndex ? 'mirai-chip mirai-primary' : 'mirai-chip');
-        tabs.add_child(tab);
-      }
-      const tabScroll = new St.ScrollView({
-        hscrollbar_policy: St.PolicyType.AUTOMATIC,
-        vscrollbar_policy: St.PolicyType.NEVER,
-        overlay_scrollbars: true,
-        x_expand: true,
+    if (safeIndex > 0) {
+      titleEntry = entry('Optional title', initialTitle, 120);
+      titleEntry.clutter_text.connect('text-changed', () => {
+        this.noteLife.after('autosave', 400, persist);
       });
-      tabScroll.set_child(tabs);
-      this.detailView.add_child(tabScroll);
+      this.detailView.add_child(titleEntry);
+    }
+    if (extras.length > 0) {
+      const searchEntry = entry('Search notes…', this.noteQuery, 120);
+      searchEntry.add_style_class_name('mirai-note-search');
+      const noteList = stack('mirai-list');
+      const renderNoteList = () => {
+        noteList.destroy_all_children();
+        const needle = this.noteQuery.trim().toLowerCase();
+        const mainText = s.get_string('note');
+        if (!needle || 'main note'.includes(needle) || mainText.toLowerCase().includes(needle)) {
+          const title = (mainText.replace(/\s+/g, ' ').trim() || 'Main note').slice(0, 36);
+          noteList.add_child(
+            action(title, () => this.note(0), safeIndex === 0 ? 'mirai-chip mirai-primary' : 'mirai-chip'),
+          );
+        }
+        const filtered = filterNotes(extras, this.noteQuery);
+        for (const {index: extraIdx, note: item} of filtered) {
+          const labelText = (
+            (item.pinned ? '★ ' : '') +
+            (item.title?.trim() || item.text.replace(/\s+/g, ' ').trim() || 'Note ' + (extraIdx + 2))
+          ).slice(0, 36);
+          noteList.add_child(
+            action(
+              labelText,
+              () => this.note(extraIdx + 1),
+              safeIndex === extraIdx + 1 ? 'mirai-chip mirai-primary' : 'mirai-chip',
+            ),
+          );
+        }
+      };
+      renderNoteList();
+      searchEntry.clutter_text.connect('text-changed', () => {
+        this.noteQuery = searchEntry.text;
+        renderNoteList();
+      });
+      this.detailView.add_child(searchEntry);
+      this.detailView.add_child(scrollable(noteList, 72));
     }
     this.resize();
     this.focus(editor);

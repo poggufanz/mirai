@@ -25,13 +25,23 @@ import St from 'gi://St';
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {activeMeeting} from '../core/agenda';
 import {compactLyricMaxSide, geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
-import {needsMediaClock, normalizeState, shouldHideForPrivacy, view, type Tab, type Debug, type View} from '../core/state';
+import {
+  needsAudioSpectrum,
+  needsMediaClock,
+  normalizeState,
+  privacyHideReason,
+  view,
+  type Tab,
+  type Debug,
+  type View,
+} from '../core/state';
 import {MprisController, type Media} from '../core/mpris';
 import {AudioSpectrum} from '../core/spectrum';
 import {meter, PowerMonitor, SystemController, type Hud} from '../core/system';
-import {action, copy, icon, label, row, scrollable, space, stack} from './widgets';
+import {action, copy, icon, iconButton, label, row, scrollable, space, stack} from './widgets';
 import {MediaCard} from './media';
 import {DateBar} from './dateBar';
 import {QuickShelf} from './shelf';
@@ -154,10 +164,12 @@ export class Notch {
   private layoutKey = '';
   private shelfEnabled = true;
   private recordingHandles = new Set<unknown>();
+  private activeMonitorLife?: Lifetime;
+  private privacyIndicator?: St.Button;
   private lastMotionTime = 0;
   private lastMotionX = -999;
   private lastMotionY = -999;
-  private resize = () => this.life.after('resize', 16, () => this.render());
+  private resize = () => this.life.after('resize', 16, () => this.relayout());
   private card = new MediaCard(
     async (method, value) => {
       if (this.debug === 'live') await this.player?.control(method, value);
@@ -168,6 +180,7 @@ export class Notch {
     (delta) => this.services.shiftLyrics(delta),
     () => this.settings.get_boolean('media-app-volume'),
     (next) => this.settings.set_boolean('media-app-volume', next),
+    () => this.raisePlayer(),
   );
   private bar = new DateBar(this.card, (target) =>
     this.open(this.available(pageFor(target)) ? target : undefined),
@@ -205,8 +218,12 @@ export class Notch {
       () => this.refresh('planner'),
       () => this.player?.pause(),
     );
-    this.services = new Services(this.planner, path, () => this.refresh('services'));
-    this.artwork = new Artwork(this.services.web, (cover) => this.card.artwork(cover), resize);
+    this.services = new Services(this.planner, path, (domain) => this.refresh(domain));
+    this.artwork = new Artwork(
+      this.services.web,
+      (cover) => this.card.artwork(cover),
+      () => this.life.after('artwork', 16, () => this.render()),
+    );
     this.ask = new Ask(
       settings,
       this.services.web,
@@ -242,7 +259,7 @@ export class Notch {
       },
     );
     const edit = (entry?: St.Entry) => this.edit(entry);
-    this.tasks = new Tasks(this.planner, resize, edit, () => this.services.retryCalendar());
+    this.tasks = new Tasks(this.planner, resize, edit, () => this.services.retryCalendar(), prefs);
     this.pomodoro = new Focus(this.planner, (time, notice) => {
       const wasActive = !!this.focus;
       this.focus = time;
@@ -299,11 +316,33 @@ export class Notch {
     return (Main.sessionMode as typeof Main.sessionMode & {isLocked: boolean}).isLocked;
   }
 
+  private raisePlayer() {
+    if (this.player && this.media?.canRaise) {
+      void this.player.control('Raise');
+      return;
+    }
+    try {
+      const appSys = Shell.AppSystem.get_default();
+      const entry = this.media?.desktopEntry;
+      const source = this.player?.source;
+      const app =
+        (entry ? appSys.lookup_app(entry.endsWith('.desktop') ? entry : entry + '.desktop') : null) ??
+        (entry ? appSys.lookup_desktop_wmclass(entry) : null) ??
+        (source ? appSys.lookup_app(source + '.desktop') : null) ??
+        (source ? appSys.lookup_desktop_wmclass(source) : null);
+      if (app) {
+        this.close();
+        app.activate();
+      }
+    } catch {
+      /* App lookup is best-effort. */
+    }
+  }
+
   private startOcr() {
     if (this.hidden || this.locked || !this.settings.get_boolean('enable-ocr')) return;
     this.close();
     this.life.cancel('hover');
-    this.life.cancel('hover-watch');
     void this.ocr.start(this.settings.get_string('ocr-language'));
   }
 
@@ -328,7 +367,6 @@ export class Notch {
     if (this.hidden || !this.actor.mapped) return;
     this.pinned = true;
     this.life.cancel('hover');
-    this.life.cancel('hover-watch');
     this.grab ??= Main.pushModal(this.actor, {actionMode: Shell.ActionMode.POPUP});
     // Wait until Clutter has allocated the editor and its input method has a cursor rectangle.
     this.life.after('focus-entry', 35, () => {
@@ -336,8 +374,23 @@ export class Notch {
     });
   }
 
-  private refresh(domain: 'all' | 'power' | 'planner' | 'services' = 'all') {
+  private refresh(domain: 'all' | 'power' | 'planner' | 'lyrics' | 'weather' | 'calendar' = 'all') {
     if (this.life.closed) return;
+    if (domain === 'lyrics') {
+      if (this.card.actor.visible || this.last === 'media') this.render();
+      return;
+    }
+    if (domain === 'weather') {
+      if (this.tab === 'hub' && this.settings.get_boolean('enable-widgets')) this.dashboard.draw();
+      this.render();
+      return;
+    }
+    if (domain === 'calendar') {
+      if (this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
+      if (this.tab === 'hub') this.dashboard.draw();
+      this.render();
+      return;
+    }
     if (domain === 'all' || domain === 'planner') this.services.updateWeather();
     if (domain !== 'power' && this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
     if (this.tab === 'hub') {
@@ -513,6 +566,27 @@ export class Notch {
       }
       if (type === Clutter.EventType.KEY_PRESS && this.tab === 'ask' && this.grab && this.ask.key(e))
         return Clutter.EVENT_STOP;
+      if (type === Clutter.EventType.KEY_PRESS) {
+        const key = e.get_key_symbol();
+        const mods = e.get_state();
+        const ctrl = !!(mods & Clutter.ModifierType.CONTROL_MASK);
+        const shift = !!(mods & Clutter.ModifierType.SHIFT_MASK);
+        const otherMod = !!(mods & (Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.SUPER_MASK));
+        if (ctrl && !otherMod) {
+          const digitIdx = [Clutter.KEY_1, Clutter.KEY_2, Clutter.KEY_3, Clutter.KEY_4, Clutter.KEY_5].indexOf(
+            key,
+          );
+          if (digitIdx !== -1) {
+            const target = (['expanded', 'hub', 'tasks', 'shelf', 'ask'] as const)[digitIdx];
+            this.open(target, true, true);
+            return Clutter.EVENT_STOP;
+          }
+          if (!this.grab && (key === Clutter.KEY_Tab || key === Clutter.KEY_ISO_Left_Tab)) {
+            this.navigation.step(this.tab, shift || key === Clutter.KEY_ISO_Left_Tab ? -1 : 1);
+            return Clutter.EVENT_STOP;
+          }
+        }
+      }
       if (
         type === Clutter.EventType.KEY_PRESS &&
         (this.hovered || (global.stage.key_focus && this.actor.contains(global.stage.key_focus))) &&
@@ -534,6 +608,9 @@ export class Notch {
         this.lastMotionX = x;
         this.lastMotionY = y;
         this.lastMotionTime = ts;
+        this.syncHover(x, y);
+      } else if (type === Clutter.EventType.BUTTON_RELEASE) {
+        const [x, y] = e.get_coords();
         this.syncHover(x, y);
       } else if (type === Clutter.EventType.LEAVE) {
         this.syncHover();
@@ -658,7 +735,6 @@ export class Notch {
       this.navigation.syncHover();
     if (this.hidden || this.debug !== 'live' || this.pinned || this.hud) {
       this.life.cancel('hover');
-      this.life.cancel('hover-watch');
       return;
     }
     const inside = x !== undefined && y !== undefined ? this.contains(x, y) : this.pointerInside();
@@ -681,23 +757,48 @@ export class Notch {
     }
   }
 
-  private watchHover() {
-    this.life.cancel('hover-watch');
-    if (this.hidden || this.debug !== 'live' || this.pinned || this.hud || !this.tab) return;
-    this.life.after('hover-watch', 150, () => {
-      if (this.hidden || this.debug !== 'live' || this.pinned || this.hud || !this.tab) return;
-      this.syncHover();
-      this.watchHover();
-    });
-  }
-
   private get hovered() {
     return this.pointerInside();
   }
 
+  private syncActiveMonitorWatch() {
+    const active = this.settings.get_string('monitor-mode') === 'active';
+    if (!active) {
+      this.activeMonitorLife?.close();
+      this.activeMonitorLife = undefined;
+      return;
+    }
+    if (this.activeMonitorLife) return;
+    const watch = (this.activeMonitorLife = new Lifetime());
+    const trigger = () => this.life.after('monitor', 150, () => this.syncVisibility());
+    watch.signal(global.display, global.display.connect('notify::focus-window', trigger));
+    watch.signal(global.display, global.display.connect('window-entered-monitor', trigger));
+  }
+
+  private syncPrivacyIndicator(manual: boolean) {
+    if (!manual) {
+      if (this.privacyIndicator) {
+        this.privacyIndicator.destroy();
+        this.privacyIndicator = undefined;
+      }
+      return;
+    }
+    if (this.privacyIndicator) return;
+    const rightBox = (Main.panel as typeof Main.panel & {_rightBox?: St.BoxLayout})._rightBox;
+    if (!rightBox) return;
+    const btn = iconButton(
+      'Exit privacy mode',
+      'view-conceal-symbolic',
+      () => this.settings.set_boolean('privacy-mode', false),
+      'mirai-privacy-indicator',
+    );
+    rightBox.insert_child_at_index(btn, 0);
+    this.privacyIndicator = btn;
+  }
+
   private targetMonitor() {
     const layout = Main.layoutManager;
-    if (this.settings.get_string('monitor-mode') === 'active' && !this.settings.get_boolean('hide-fullscreen')) {
+    if (this.settings.get_string('monitor-mode') === 'active') {
       const idx = global.display.get_current_monitor?.();
       if (typeof idx === 'number' && layout.monitors[idx]) return layout.monitors[idx];
     }
@@ -720,6 +821,10 @@ export class Notch {
       this.services.updateWeather();
     if (key === 'enable-lyrics') this.services.updateMedia(this.media);
     if (this.currentReminder && !this.relevant(this.currentReminder)) this.clearHud();
+    if (key === 'daily-log' && this.settings.get_string('status-ring') === 'water') {
+      this.render();
+      return;
+    }
     if (key === 'tasks' || key === 'daily-log' || key === 'note' || key === 'notes' || key === 'rates-cache')
       return;
     if (key === 'gemini-provider' || key === 'credential-revision') this.ask.cancel();
@@ -755,6 +860,12 @@ export class Notch {
     this.binding('mirai-hub', this.available('hub'), () => toggleTab('hub'));
     this.binding('mirai-calendar', enabled('tasks'), () => toggleTab('tasks'));
     this.binding('mirai-focus', enabled('timer'), () => toggleTab('timer'));
+    this.binding('mirai-notes', enabled('today'), () => {
+      if (this.hidden || this.locked) return;
+      this.open('hub', true, true);
+      this.dashboard.note();
+    });
+    this.syncActiveMonitorWatch();
     if (!enabled('ocr')) this.ocr.cancel();
     if (!enabled('ask')) this.ask.reset();
     this.shelf.configure();
@@ -784,7 +895,19 @@ export class Notch {
           }
           const wavesLive = this.card.waves.visible && !this.hidden && !this.saving && motionAllowed();
           this.spectrum.setActive(
-            data.playing && wavesLive && this.settings.get_boolean('enable-visualizer'),
+            needsAudioSpectrum({
+              playing: data.playing,
+              enabled: this.settings.get_boolean('enable-visualizer'),
+              hidden: this.hidden,
+              saving: this.saving,
+              motion: motionAllowed(),
+              debug: this.debug,
+              wavesVisible: this.card.waves.visible,
+              transientHud: !!this.hud && !this.tab,
+              compactLyricsVisible:
+                this.settings.get_boolean('compact-lyrics') && this.services.lyrics.lines.length > 0,
+              ringVisible: this.settings.get_string('status-ring') !== 'off',
+            }),
           );
           this.card.animate(data.playing, wavesLive);
         }
@@ -813,7 +936,6 @@ export class Notch {
       this.system?.releaseBanner();
       this.debug = normalizeState(this.settings.get_string(key));
       this.life.cancel('hover');
-      this.life.cancel('hover-watch');
       this.life.cancel('hud');
       this.hud = undefined;
       this.hudQueue = [];
@@ -849,21 +971,26 @@ export class Notch {
     );
     const sharingActive = Boolean(statusArea.screenSharing?.visible);
     const monitor = this.targetMonitor();
+    const reason = privacyHideReason({
+      hideCapture: this.settings.get_boolean('privacy-hide-capture'),
+      hideShare: this.settings.get_boolean('privacy-hide-share'),
+      privacyMode: this.settings.get_boolean('privacy-mode'),
+      screenshotVisible,
+      recordingActive,
+      sharingActive,
+    });
+    this.syncPrivacyIndicator(reason === 'manual');
+    const inFullscreen = !!monitor?.inFullscreen;
     const hide =
       nativeBanner ||
       this.bar.menu.isOpen ||
       !monitor ||
       Main.overview.visible ||
-      shouldHideForPrivacy({
-        hideCapture: this.settings.get_boolean('privacy-hide-capture'),
-        hideShare: this.settings.get_boolean('privacy-hide-share'),
-        privacyMode: this.settings.get_boolean('privacy-mode'),
-        screenshotVisible,
-        recordingActive,
-        sharingActive,
-      }) ||
-      (this.settings.get_boolean('hide-fullscreen') && !!monitor.inFullscreen);
-    this.bar.setFullscreen(!hide && !!monitor?.inFullscreen, monitor);
+      reason !== 'none' ||
+      (this.settings.get_boolean('hide-fullscreen') && inFullscreen);
+    const needsOverlay =
+      !hide && !!monitor && (inFullscreen || monitor !== Main.layoutManager.primaryMonitor);
+    this.bar.setFullscreen(needsOverlay, monitor, inFullscreen);
     if (hide !== this.hidden) {
       this.anchor = undefined;
       this.layoutKey = '';
@@ -873,12 +1000,11 @@ export class Notch {
       this.actor.hide();
       this.actor.reactive = false;
       if (hide) {
-        if (!nativeBanner) {
+        if (reason === 'manual') {
           this.ask.cancel();
           this.ocr.cancel();
         }
         this.life.cancel('hover');
-        this.life.cancel('hover-watch');
         this.bar.hide();
         this.system?.releaseBanner();
         this.hud = undefined;
@@ -896,7 +1022,6 @@ export class Notch {
 
   private open(target?: Destination, pin = true, viaKeyboard = false) {
     this.life.cancel('hover');
-    this.life.cancel('hover-watch');
     this.life.cancel('focus-tab');
     this.pinned = pin;
     this.life.cancel('hud');
@@ -927,13 +1052,11 @@ export class Notch {
     }
     if (!this.pinned) {
       this.syncHover();
-      this.watchHover();
     }
   }
 
   private close() {
     this.life.cancel('hover');
-    this.life.cancel('hover-watch');
     this.debug = 'live';
     this.pinned = false;
     this.tab = null;
@@ -953,7 +1076,6 @@ export class Notch {
       return false;
     }
     this.life.cancel('hover');
-    this.life.cancel('hover-watch');
     this.life.cancel('hud');
     this.hud = h;
     this.render();
@@ -985,6 +1107,31 @@ export class Notch {
     return Math.round((duration / this.settings.get_double('animation-speed')) * (this.saving ? 0.6 : 1));
   }
 
+  private currentMeeting() {
+    if (
+      this.debug !== 'live' ||
+      !this.settings.get_boolean('enable-tasks') ||
+      !this.settings.get_boolean('enable-calendar')
+    )
+      return undefined;
+    return activeMeeting(this.planner.events, Date.now(), this.settings.get_int('calendar-lead'));
+  }
+
+  private relayout() {
+    if (this.life.closed || this.hidden) return;
+    const meeting = this.currentMeeting();
+    const state = view({
+      debug: this.debug,
+      tab: this.tab,
+      hud: this.hud?.kind ?? null,
+      media: !!this.media,
+      focus: !!this.focus,
+      meeting: !!meeting,
+    });
+    const tray = state === 'shelf' && this.settings.get_boolean('enable-shelf');
+    this.layout(state, false, tray);
+  }
+
   private render() {
     if (this.hidden) {
       this.player?.setTracking(false);
@@ -993,12 +1140,14 @@ export class Notch {
       this.card.animate(false, false);
       return;
     }
+    const meeting = this.currentMeeting();
     const state = view({
       debug: this.debug,
       tab: this.tab,
       hud: this.hud?.kind ?? null,
       media: !!this.media,
       focus: !!this.focus,
+      meeting: !!meeting,
     });
     const hasSyncedLyrics = this.services.lyrics.lines.length > 0;
     this.player?.setTracking(
@@ -1067,8 +1216,9 @@ export class Notch {
       hud,
       ring,
       ringMode === 'water' ? 'water' : 'widgets',
+      meeting,
     );
-    if (media) {
+    if (media && this.card.actor.visible) {
       const split = this.settings.get_boolean('split-lyrics');
       const lyricsEnabled = this.settings.get_boolean('enable-lyrics');
       if (media === this.demo) this.card.lyrics({lines: [], index: -1, status: ''}, '', 0, split, lyricsEnabled);
@@ -1081,10 +1231,18 @@ export class Notch {
     }
     const wavesLive = this.card.waves.visible && !this.saving && motionAllowed();
     this.spectrum.setActive(
-      !!media?.playing &&
-        wavesLive &&
-        this.debug === 'live' &&
-        this.settings.get_boolean('enable-visualizer'),
+      needsAudioSpectrum({
+        playing: !!media?.playing,
+        enabled: this.settings.get_boolean('enable-visualizer'),
+        hidden: this.hidden,
+        saving: this.saving,
+        motion: motionAllowed(),
+        debug: this.debug,
+        wavesVisible: this.card.waves.visible,
+        transientHud: !!this.hud && !this.tab,
+        compactLyricsVisible: !!compactLine,
+        ringVisible: ring !== undefined,
+      }),
     );
     this.card.animate(!!media?.playing, wavesLive);
     const tray = state === 'shelf' && this.settings.get_boolean('enable-shelf');
@@ -1143,7 +1301,7 @@ export class Notch {
         ? 62
         : state === 'media'
           ? this.bar.lyricWidth(factor, maxLyricSide)
-          : state === 'notification'
+          : state === 'notification' || state === 'meeting'
             ? 170
             : this.bar.hasHud
               ? 116
@@ -1288,6 +1446,9 @@ export class Notch {
 
   destroy() {
     this.edit();
+    this.activeMonitorLife?.close();
+    this.activeMonitorLife = undefined;
+    this.syncPrivacyIndicator(false);
     this.life.close();
     for (const name of this.shortcuts) Main.wm.removeKeybinding(name);
     this.shortcuts.clear();

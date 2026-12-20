@@ -37,7 +37,11 @@ export function eventRow(event: CalendarEvent) {
   const time = event.allDay ? 'All day' : clock(new Date(event.start)) + ' – ' + clock(new Date(event.end));
   const title = label(event.title, 'mirai-label', true);
   title.x_expand = true;
-  const line = row(title, label(time, 'mirai-muted'));
+  const info = stack();
+  info.x_expand = true;
+  info.add_child(title);
+  if (event.calendar) info.add_child(label(event.calendar, 'mirai-caption'));
+  const line = row(info, label(time, 'mirai-muted'));
   if (event.link) {
     const uri = event.link;
     line.add_child(
@@ -69,12 +73,16 @@ export class Tasks {
   private highlighted?: string;
   private error = '';
   private undo?: {task: Task; index: number};
+  private draft?: Task;
+  private lastDayKey = '';
+  private lastScrollY = 0;
 
   constructor(
     private planner: Planner,
     private resize: () => void,
     private focus: (entry?: St.Entry) => void,
     private retryCalendar: () => void = () => {},
+    private openPreferences: () => void = () => {},
   ) {}
 
   leave() {
@@ -116,23 +124,27 @@ export class Tasks {
     }
     this.error = '';
     this.editing = false;
+    this.draft = undefined;
     this.draw();
     return true;
   }
 
   private edit(task?: Task) {
     this.editing = true;
-    const draft: Task = task
+    const base: Task = task
       ? {...task}
-      : {
-          id: GLib.uuid_string_random(),
-          date: day(this.selected),
-          title: '',
-          start: '',
-          end: '',
-          color: 0,
-          done: false,
-        };
+      : this.draft && !this.draft.done && this.draft.title
+        ? {...this.draft}
+        : {
+            id: GLib.uuid_string_random(),
+            date: day(this.selected),
+            title: '',
+            start: '',
+            end: '',
+            color: 0,
+            done: false,
+          };
+    const draft: Task = base;
     this.actor.destroy_all_children();
     const title = entry('Task title', draft.title, 220);
     const date = entry('YYYY-MM-DD', draft.date, 10);
@@ -140,8 +152,20 @@ export class Tasks {
     const end = entry('End', draft.end, 5);
     const error = label('', 'mirai-error', true);
     error.visible = false;
+    const syncDraft = () => {
+      if (!task) {
+        this.draft = {
+          ...draft,
+          title: title.text,
+          date: date.text,
+          start: start.text,
+          end: end.text,
+        };
+      }
+    };
     for (const field of [title, date, start, end]) {
       field.clutter_text.connect('text-changed', () => {
+        syncDraft();
         if (!error.visible) return;
         error.visible = false;
         this.resize();
@@ -184,6 +208,7 @@ export class Tasks {
         label(task ? 'Edit task' : 'New task', 'mirai-title'),
         space(),
         action('Cancel', () => {
+          this.draft = undefined;
           this.editing = false;
           this.draw('mode');
         }),
@@ -356,6 +381,12 @@ export class Tasks {
 
   draw(transition?: 'mode' | 'date' | 'prev' | 'next') {
     if (this.editing) return;
+    const prevScroll = this.actor.get_last_child();
+    const curDayKey = day(this.selected);
+    const preserveScroll = !transition && curDayKey === this.lastDayKey && prevScroll instanceof St.ScrollView;
+    if (preserveScroll) this.lastScrollY = prevScroll.vadjustment.value;
+    else this.lastScrollY = 0;
+    this.lastDayKey = curDayKey;
     this.focus();
     this.actor.remove_all_transitions();
     this.actor.opacity = 255;
@@ -437,7 +468,11 @@ export class Tasks {
       const isError = !this.planner.calendarStatus.startsWith('Updating');
       list.add_child(
         isError
-          ? row(statusLabel, action('Retry', () => this.retryCalendar(), 'mirai-chip'))
+          ? row(
+              statusLabel,
+              action('Retry', () => this.retryCalendar(), 'mirai-chip'),
+              action('Settings', () => this.openPreferences(), 'mirai-chip'),
+            )
           : statusLabel,
       );
     }
@@ -445,7 +480,14 @@ export class Tasks {
     // Keep the scrollbar out of the hit area of remove and snooze buttons.
     agenda.overlay_scrollbars = false;
     this.actor.add_child(agenda);
-    if (isToday && scrollTarget) {
+    if (preserveScroll && this.lastScrollY > 0) {
+      const savedY = this.lastScrollY;
+      this.life.after('autoscroll', 24, () => {
+        if (this.life.closed || !agenda.mapped) return;
+        const adj = agenda.vadjustment;
+        adj.value = Math.max(0, Math.min(adj.upper - adj.page_size, savedY));
+      });
+    } else if (isToday && scrollTarget) {
       const target = scrollTarget;
       this.life.after('autoscroll', 40, () => {
         if (this.life.closed || !agenda.mapped || !target.mapped) return;

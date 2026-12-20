@@ -15,6 +15,7 @@ import {
   validText,
   type ClipboardImage,
 } from './files';
+import {deleteFile, readFileText, uriExists, wipeDir, writeFileBytes, writeFileText} from './storage';
 
 function storageDir() {
   return GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai', 'clipboard']);
@@ -37,7 +38,7 @@ function formatBytes(size: number) {
 }
 
 // Observe only new CLIPBOARD selections after opt-in. PRIMARY and drag selections
-// are deliberately ignored. Persist text and bounded images locally until opted out.
+// are deliberately ignored. Persist text and bounded images asynchronously on disk.
 export class ClipboardHistory {
   items: string[] = [];
   pinned: string[] = [];
@@ -49,11 +50,17 @@ export class ClipboardHistory {
   private limit = 20;
   private loaded = false;
   private dirty = false;
+  private gen = 0;
+  private undoSnapshot?: {items: string[]; pinned: string[]; images: [string, ClipboardImage][]};
 
   constructor(private changed: () => void) {}
 
   get enabled() {
     return !!this.watcher;
+  }
+
+  get canUndo() {
+    return !!this.undoSnapshot;
   }
 
   get ordered() {
@@ -70,20 +77,28 @@ export class ClipboardHistory {
     return this.images.get(token);
   }
 
-  private trim() {
+  private expireUndo() {
+    this.io.cancel('undo');
+    const old = this.undoSnapshot;
+    this.undoSnapshot = undefined;
+    if (!old) return;
+    const keep = new Set(this.items);
+    for (const [token, meta] of old.images) {
+      if (!keep.has(token)) void deleteFile(meta.path);
+    }
+  }
+
+  private trim(deferImageDelete = false) {
     const pinSet = new Set(this.pinned);
     const unpinned = this.items.filter((item) => !pinSet.has(item));
     const room = Math.max(0, this.limit - this.pinned.length);
     this.items = [...this.pinned, ...unpinned.slice(0, room)];
+    if (deferImageDelete) return;
     const keep = new Set(this.items);
     for (const [token, meta] of this.images) {
       if (!keep.has(token)) {
         this.images.delete(token);
-        try {
-          Gio.File.new_for_path(meta.path).delete(null);
-        } catch {
-          /* Ignore already-missing files. */
-        }
+        void deleteFile(meta.path);
       }
     }
   }
@@ -91,62 +106,63 @@ export class ClipboardHistory {
   private load() {
     if (this.loaded) return;
     this.loaded = true;
-    const path = historyPath();
-    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return;
-    try {
-      const [ok, raw] = GLib.file_get_contents(path);
-      if (!ok) return;
-      const data = JSON.parse(new TextDecoder().decode(raw)) as {
-        items?: unknown;
-        pinned?: unknown;
-        images?: Record<string, ClipboardImage>;
-      };
-      const base = storageDir() + '/';
-      this.images.clear();
-      if (data.images && typeof data.images === 'object') {
-        for (const [token, meta] of Object.entries(data.images)) {
-          if (
-            isImageToken(token) &&
-            meta &&
-            typeof meta.path === 'string' &&
-            meta.path.startsWith(base) &&
-            typeof meta.mime === 'string' &&
-            /^image\/(?:png|jpeg|webp)$/.test(meta.mime) &&
-            GLib.file_test(meta.path, GLib.FileTest.IS_REGULAR)
-          ) {
-            this.images.set(token, meta);
-          }
+    const token = ++this.gen;
+    void readFileText(historyPath()).then(async (text) => {
+      if (!text || token !== this.gen || !this.watcher) return;
+      try {
+        const data = JSON.parse(text) as {
+          items?: unknown;
+          pinned?: unknown;
+          images?: Record<string, ClipboardImage>;
+        };
+        const base = storageDir() + '/';
+        const restoredImages = new Map<string, ClipboardImage>();
+        if (data.images && typeof data.images === 'object') {
+          const checks = await Promise.all(
+            Object.entries(data.images).map(async ([imgKey, meta]) => {
+              if (
+                !isImageToken(imgKey) ||
+                !meta ||
+                typeof meta.path !== 'string' ||
+                !meta.path.startsWith(base) ||
+                typeof meta.mime !== 'string' ||
+                !/^image\/(?:png|jpeg|webp)$/.test(meta.mime)
+              )
+                return null;
+              const ok = await uriExists(Gio.File.new_for_path(meta.path).get_uri());
+              return ok ? ([imgKey, meta] as const) : null;
+            }),
+          );
+          if (token !== this.gen || !this.watcher) return;
+          for (const entry of checks) if (entry) restoredImages.set(entry[0], entry[1]);
         }
+        const validStored = (entry: unknown): entry is string =>
+          typeof entry === 'string' && (isImageToken(entry) ? restoredImages.has(entry) : validText(entry));
+        const storedItems = Array.isArray(data.items) ? [...new Set(data.items.filter(validStored))] : [];
+        const storedPinned = Array.isArray(data.pinned)
+          ? [...new Set(data.pinned.filter((p): p is string => validStored(p) && storedItems.includes(p)))]
+          : [];
+        if (!storedItems.length && !storedPinned.length) return;
+        for (const [k, v] of restoredImages) if (!this.images.has(k)) this.images.set(k, v);
+        this.items = [...new Set([...this.items, ...storedItems])];
+        this.pinned = [...new Set([...this.pinned, ...storedPinned])].slice(0, Math.min(this.limit, 32));
+        this.trim();
+        this.changed();
+      } catch {
+        /* Corrupt history file is ignored. */
       }
-      const validStored = (entry: unknown): entry is string =>
-        typeof entry === 'string' && (isImageToken(entry) ? this.images.has(entry) : validText(entry));
-      this.items = Array.isArray(data.items) ? [...new Set(data.items.filter(validStored))] : [];
-      this.pinned = Array.isArray(data.pinned)
-        ? [...new Set(data.pinned.filter((p): p is string => validStored(p) && this.items.includes(p)))]
-        : [];
-      this.trim();
-    } catch {
-      this.items = [];
-      this.pinned = [];
-      this.images.clear();
-    }
+    });
   }
 
   private saveNow() {
     this.io.cancel('save');
     this.dirty = false;
-    try {
-      const dir = storageDir();
-      GLib.mkdir_with_parents(dir, 0o700);
-      const payload = JSON.stringify({
-        items: this.items,
-        pinned: this.pinned,
-        images: this.imageRecord,
-      });
-      GLib.file_set_contents(historyPath(), new TextEncoder().encode(payload));
-    } catch {
-      /* Persistence is best-effort on read-only homes. */
-    }
+    const payload = JSON.stringify({
+      items: this.items,
+      pinned: this.pinned,
+      images: this.imageRecord,
+    });
+    void writeFileText(historyPath(), payload);
   }
 
   private scheduleSave() {
@@ -155,24 +171,11 @@ export class ClipboardHistory {
   }
 
   private wipeDisk() {
+    this.gen++;
     this.io.cancel('save');
+    this.expireUndo();
     this.dirty = false;
-    try {
-      const dir = Gio.File.new_for_path(storageDir());
-      if (!dir.query_exists(null)) return;
-      const entries = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-      let info: Gio.FileInfo | null;
-      while ((info = entries.next_file(null))) {
-        try {
-          dir.get_child(info.get_name()).delete(null);
-        } catch {
-          /* Ignore individual cleanup failures. */
-        }
-      }
-      entries.close(null);
-    } catch {
-      /* Ignore missing directory or permissions. */
-    }
+    void wipeDir(storageDir());
   }
 
   configure(active: boolean, limit: number) {
@@ -218,6 +221,7 @@ export class ClipboardHistory {
               return;
             const bytes = output.steal_as_bytes().get_data();
             if (!bytes || !bytes.length) return;
+            this.gen++;
             if (textMime) {
               const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes).replace(/\0$/, '');
               const items = remember(this.items, text, this.limit + this.pinned.length);
@@ -229,15 +233,15 @@ export class ClipboardHistory {
               const ext = mimeExt(imgMime);
               const hash = checksum.slice(0, 16);
               const token = imagePrefix + hash + '.' + ext;
-              const dir = storageDir();
-              GLib.mkdir_with_parents(dir, 0o700);
-              const path = GLib.build_filenamev([dir, 'img-' + hash + '.' + ext]);
-              GLib.file_set_contents(path, bytes);
+              const path = GLib.build_filenamev([storageDir(), 'img-' + hash + '.' + ext]);
               const label = 'Image · ' + ext.toUpperCase() + ' · ' + formatBytes(bytes.length);
               this.images.set(token, {token, path, mime: imgMime, bytes: bytes.length, label, created: Date.now()});
               const items = remember(this.items, token, this.limit + this.pinned.length);
               if (items === this.items || this.items[0] === token) return;
               this.items = items;
+              void writeFileBytes(path, bytes).then(() => {
+                if (!watch.closed) this.changed();
+              });
             }
             this.trim();
             this.scheduleSave();
@@ -256,6 +260,7 @@ export class ClipboardHistory {
   togglePin(entry: string) {
     if (!validHistoryEntry(entry)) return;
     if (isImageToken(entry) && !this.images.has(entry)) return;
+    this.gen++;
     if (this.pinned.includes(entry)) {
       this.pinned = this.pinned.filter((item) => item !== entry);
     } else {
@@ -274,8 +279,35 @@ export class ClipboardHistory {
     this.changed();
   }
 
+  undo() {
+    const snap = this.undoSnapshot;
+    if (!snap) return;
+    this.io.cancel('undo');
+    this.undoSnapshot = undefined;
+    this.gen++;
+    for (const [k, v] of snap.images) this.images.set(k, v);
+    this.items = snap.items;
+    this.pinned = snap.pinned;
+    this.trim();
+    this.saveNow();
+    this.changed();
+  }
+
   clear(item?: string) {
     this.read?.cancel();
+    this.gen++;
+    const shouldUndo = item === undefined || this.pinned.includes(item);
+    if (shouldUndo) {
+      this.undoSnapshot = {
+        items: [...this.items],
+        pinned: [...this.pinned],
+        images: [...this.images.entries()],
+      };
+      this.io.after('undo', 6000, () => {
+        this.expireUndo();
+        if (!this.io.closed) this.changed();
+      });
+    }
     if (item === undefined) {
       // Keep pinned items intact when clearing recent history.
       this.items = [...this.pinned];
@@ -283,13 +315,14 @@ export class ClipboardHistory {
       this.pinned = this.pinned.filter((entry) => entry !== item);
       this.items = this.items.filter((entry) => entry !== item);
     }
-    this.trim();
+    this.trim(shouldUndo);
     this.saveNow();
     this.changed();
   }
 
   destroy() {
     if (this.dirty && this.watcher) this.saveNow();
+    this.expireUndo();
     this.io.close();
     this.watcher?.close();
     this.watcher = undefined;

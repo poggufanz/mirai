@@ -7,15 +7,18 @@ import {
   batteryEvent,
   isAppMuted,
   matchAppStream,
+  needsAudioSpectrum,
   peripheralIcon,
+  privacyHideReason,
   selectPlayer,
   shouldHideForPrivacy,
   needsMediaClock,
 } from '../src/core/state';
 import {compactLyricMaxSide, formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
-import {mergeFiles, removeFile} from '../src/core/files';
+import {mergeFiles, mergeFilesReport, removeFile} from '../src/core/files';
 import {isLoopbackUrl, isPublicIp, normalizeCalendarUrl, publicHttpsHost} from '../src/core/url';
+import {exportBackup, parseBackup} from '../src/core/backup';
 
 test('live view restores compact activity after HUD, pinned shelf wins over media', () => {
   assert.equal(normalizeState('bad'), 'live');
@@ -25,6 +28,8 @@ test('live view restores compact activity after HUD, pinned shelf wins over medi
   assert.equal(view({...live, hud: 'volume'}), 'volume');
   assert.equal(view({...live, debug: 'idle', hud: 'battery'}), 'idle');
   assert.equal(view({...live, media: false, focus: true}), 'focus');
+  assert.equal(view({...live, media: false, meeting: true}), 'meeting');
+  assert.equal(view({...live, media: false, focus: true, meeting: true}), 'focus');
   assert.equal(view({...live, media: false}), 'idle');
 });
 test('duration, invalid data and full Unicode metadata', () => {
@@ -131,6 +136,22 @@ test('public artwork URLs reject HTTP, localhost, credentials, private and mappe
   assert.equal(isPublicIp('2606:4700:4700::1111'), true);
   assert.equal(isPublicIp('::ffff:192.168.0.1'), false);
   assert.equal(isPublicIp('::ffff:8.8.8.8'), true);
+  for (const blockedV6 of [
+    '2001::1',
+    '2001:2::1',
+    '2001:10::1',
+    '2001:20::1',
+    '2001:db8::1',
+    '3fff::1',
+    '2002:c0a8:101::1',
+    '64:ff9b::127.0.0.1',
+    'fe80::1',
+    'ff02::1',
+    '4000::1',
+  ]) {
+    assert.equal(isPublicIp(blockedV6), false, 'Expected blocked IPv6 ' + blockedV6);
+  }
+  assert.equal(isPublicIp('64:ff9b::8.8.8.8'), true);
 });
 test('MPRIS clock polling runs only when media UI or compact lyrics are visible', () => {
   const base = {
@@ -183,6 +204,65 @@ test('privacy visibility hides for manual mode, screenshots, recordings, and opt
   assert.equal(shouldHideForPrivacy({...base, hideCapture: false, recordingActive: true}), false);
   assert.equal(shouldHideForPrivacy({...base, sharingActive: true}), false);
   assert.equal(shouldHideForPrivacy({...base, hideShare: true, sharingActive: true}), true);
+  assert.equal(privacyHideReason({...base, privacyMode: true}), 'manual');
+  assert.equal(privacyHideReason({...base, recordingActive: true}), 'capture');
+  assert.equal(privacyHideReason({...base, hideShare: true, sharingActive: true}), 'share');
+  assert.equal(privacyHideReason(base), 'none');
+});
+test('audio spectrum runs only when bars or eligible transient bar view are visible', () => {
+  const base = {
+    playing: true,
+    enabled: true,
+    hidden: false,
+    saving: false,
+    motion: true,
+    debug: 'live' as const,
+    wavesVisible: false,
+    transientHud: false,
+    compactLyricsVisible: false,
+    ringVisible: false,
+  };
+  assert.equal(needsAudioSpectrum(base), false);
+  assert.equal(needsAudioSpectrum({...base, wavesVisible: true}), true);
+  assert.equal(needsAudioSpectrum({...base, transientHud: true}), true);
+  assert.equal(needsAudioSpectrum({...base, transientHud: true, compactLyricsVisible: true}), false);
+  assert.equal(needsAudioSpectrum({...base, transientHud: true, ringVisible: true}), false);
+  assert.equal(needsAudioSpectrum({...base, wavesVisible: true, saving: true}), false);
+  assert.equal(needsAudioSpectrum({...base, wavesVisible: true, enabled: false}), false);
+});
+test('mergeFilesReport tracks added and skipped counts at the 32-file cap', () => {
+  const existing = Array.from({length: 30}, (_, i) => 'file:///a/' + i);
+  const res = mergeFilesReport(existing, [
+    'file:///a/0',
+    'file:///b/1',
+    'file:///b/2',
+    'file:///b/3',
+    'https://ignored',
+  ]);
+  assert.equal(res.files.length, 32);
+  assert.equal(res.added, 2);
+  assert.equal(res.skipped, 1);
+});
+test('backup codec skips internal keys, guards personal data, and rejects malformed payloads', () => {
+  const raw = exportBackup(
+    {
+      appearance: 'sky-glass',
+      tasks: '["secret-task"]',
+      note: 'my note',
+      'debug-state': 'expanded',
+      'credential-revision': 4,
+    },
+    false,
+  );
+  const parsed = parseBackup(raw);
+  assert.ok(!('error' in parsed));
+  assert.deepEqual(parsed.settings, {appearance: 'sky-glass'});
+  const full = parseBackup(exportBackup({appearance: 'black', tasks: '[]', 'debug-state': 'idle'}, true));
+  assert.ok(!('error' in full));
+  assert.deepEqual(full.settings, {appearance: 'black', tasks: '[]'});
+  assert.ok('error' in parseBackup('{bad'));
+  assert.ok('error' in parseBackup(JSON.stringify({schema: 'other', version: 1, settings: {}})));
+  assert.ok('error' in parseBackup(JSON.stringify({schema: 'mirai-backup-v1', version: 2, settings: {}})));
 });
 test('per-app mixer stream matching handles aliases and instance suffixes', () => {
   const streams = [

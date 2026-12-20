@@ -1,9 +1,24 @@
 // Keep local URIs intact, including escaped spaces. Never touch the actual file.
-export function mergeFiles(existing: string[], incoming: string[]) {
+export function mergeFilesReport(
+  existing: string[],
+  incoming: string[],
+): {files: string[]; added: number; skipped: number} {
   const valid = incoming.filter(
     (s) => typeof s === 'string' && s.length <= 16384 && /^file:\/\/\//i.test(s) && !/[\r\n\0]/.test(s),
   );
-  return [...new Set([...existing, ...valid])].slice(0, 32);
+  const existingSet = new Set(existing);
+  const uniqueNew = [...new Set(valid)].filter((s) => !existingSet.has(s));
+  const room = Math.max(0, 32 - existing.length);
+  const accepted = uniqueNew.slice(0, room);
+  return {
+    files: [...existing, ...accepted],
+    added: accepted.length,
+    skipped: uniqueNew.length - accepted.length,
+  };
+}
+
+export function mergeFiles(existing: string[], incoming: string[]) {
+  return mergeFilesReport(existing, incoming).files;
 }
 
 export function removeFile(files: string[], uri: string) {
@@ -126,6 +141,7 @@ export type ClipboardData = {
   pinned?: string[];
   images?: Record<string, ClipboardImage>;
   paused?: boolean;
+  canUndoClipboard?: boolean;
   showHistory?: boolean;
   enabled: boolean;
   surface?: string;
@@ -140,6 +156,7 @@ export type TrayMessage =
   | {pin: string}
   | {pause: boolean}
   | {autoRemove: boolean}
+  | {undoClipboard: true}
   | {view: 'shelf' | 'history'}
   | {clear: true}
   | {close: true};

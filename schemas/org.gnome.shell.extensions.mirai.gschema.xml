@@ -28,6 +28,8 @@
     <key name="task-reminders" type="b"><default>true</default><summary>Enable task reminders</summary></key>
     <key name="notify-volume" type="b"><default>true</default><summary>Show volume changes</summary></key>
     <key name="notify-brightness" type="b"><default>true</default><summary>Show brightness changes</summary></key>
+    <key name="notify-keyboard-backlight" type="b"><default>true</default><summary>Show keyboard backlight changes</summary></key>
+    <key name="notify-microphone" type="b"><default>true</default><summary>Show microphone mute and level changes</summary></key>
     <key name="notify-battery" type="b"><default>true</default><summary>Show power changes</summary></key>
     <key name="notify-keyboard" type="b"><default>true</default><summary>Show Caps Lock and input source changes</summary></key>
     <key name="notify-banners" type="b"><default>true</default><summary>Show simple GNOME notification banners</summary></key>
@@ -49,6 +51,7 @@
     <key name="enable-calendar" type="b"><default>false</default><summary>Read iCal calendars</summary></key>
     <key name="hide-all-day" type="b"><default>false</default><summary>Hide all-day calendar events</summary></key>
     <key name="enable-weather" type="b"><default>false</default><summary>Get MET Norway weather</summary></key>
+    <key name="weather-unit" type="s"><default>'auto'</default><summary>Temperature unit: auto, c, or f</summary></key>
     <key name="update-alerts" type="b"><default>false</default><summary>Check for Mirai releases on GitHub</summary></key>
     <key name="manual-order" type="b"><default>false</default><summary>Keep tasks in their manual order</summary></key>
     <key name="auto-start-break" type="b"><default>false</default><summary>Start breaks automatically</summary></key>
@@ -108,5 +111,6 @@
     <key name="mirai-calendar" type="as"><default>[]</default><summary>Open Calendar and Tasks</summary></key>
     <key name="mirai-focus" type="as"><default>[]</default><summary>Open Focus timer</summary></key>
     <key name="mirai-privacy" type="as"><default>[]</default><summary>Toggle Privacy Mode</summary></key>
+    <key name="mirai-notes" type="as"><default>[]</default><summary>Open Quick Notes</summary></key>
   </schema>
 </schemalist>

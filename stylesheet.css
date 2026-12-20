@@ -606,8 +606,36 @@
 .mirai-sky-deep .mirai-answer-body,
 .mirai-sky-deep .mirai-note,
 .mirai-sky-deep .mirai-message {
-  background-color: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.18);
+  background-color: rgba(10, 26, 54, 0.44);
+  border-color: rgba(219, 234, 255, 0.24);
+}
+.mirai-sky-deep .mirai-chip,
+.mirai-sky-deep .mirai-button,
+.mirai-sky-deep .mirai-day {
+  color: #eef5ff;
+}
+.mirai-sky-deep .mirai-chip {
+  background-color: rgba(10, 26, 54, 0.48);
+}
+.mirai-sky-deep .mirai-chip:hover,
+.mirai-sky-deep .mirai-button:hover,
+.mirai-sky-deep .mirai-day:hover {
+  background-color: rgba(10, 26, 54, 0.62);
+  color: #ffffff;
+}
+.mirai-sky-deep .mirai-error {
+  color: #ffd3bf;
+}
+.mirai-sky-deep .mirai-solar {
+  color: #ffe299;
+}
+.mirai-sky-deep .mirai-lyric-offset {
+  color: #e8f2ff;
+  background-color: rgba(10, 26, 54, 0.48);
+}
+.mirai-sky-deep .mirai-lyric-offset:hover {
+  color: #ffffff;
+  background-color: rgba(10, 26, 54, 0.64);
 }
 
 /* Sky Glass and Sky Solid light themes (light blue sky fading to cloud white) */
@@ -881,13 +909,13 @@
 .mirai-sky-deep .mirai-lang-chip,
 .mirai-sky-deep .mirai-vol-target {
   color: #eef5ff;
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(10, 26, 54, 0.46);
 }
 .mirai-sky-deep .mirai-preset:hover,
 .mirai-sky-deep .mirai-lang-chip:hover,
 .mirai-sky-deep .mirai-vol-target:hover {
   color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.24);
+  background-color: rgba(10, 26, 54, 0.62);
 }
 
 .mirai-notch.mirai-light .mirai-preset,
@@ -912,3 +940,89 @@
 .mirai-notch.mirai-light .mirai-event-color-2 { border-left-color: #a8480a; }
 .mirai-notch.mirai-light .mirai-event-color-3 { border-left-color: #6732ad; }
 .mirai-notch.mirai-light .mirai-event-color-4 { border-left-color: #ad224d; }
+
+/* Mirai 2.10 components */
+.mirai-code-card {
+  border-radius: 9px;
+  padding: 6px 10px;
+  spacing: 4px;
+  background-color: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.mirai-code-text {
+  font-family: monospace;
+  font-size: 11px;
+  color: #e6eeff;
+}
+.mirai-speed-chip {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #d3e2ff;
+  background-color: rgba(182, 205, 255, 0.12);
+}
+.mirai-speed-chip:hover {
+  background-color: rgba(224, 234, 255, 0.22);
+  color: #ffffff;
+}
+.mirai-meeting-chip {
+  spacing: 5px;
+  max-width: 154px;
+}
+.mirai-forecast-row {
+  spacing: 6px;
+  padding: 4px 0;
+}
+.mirai-forecast-slot {
+  spacing: 3px;
+  padding: 5px 4px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.055);
+  text-align: center;
+}
+.mirai-privacy-indicator {
+  padding: 0 6px;
+  color: #ffd17f;
+}
+.mirai-turn-nav {
+  spacing: 4px;
+}
+.mirai-note-search {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.mirai-sky-deep .mirai-code-card {
+  background-color: rgba(10, 26, 54, 0.58);
+  border-color: rgba(219, 234, 255, 0.28);
+}
+.mirai-sky-deep .mirai-speed-chip {
+  color: #eef5ff;
+  background-color: rgba(10, 26, 54, 0.48);
+}
+.mirai-sky-deep .mirai-speed-chip:hover {
+  background-color: rgba(10, 26, 54, 0.64);
+}
+.mirai-sky-deep .mirai-forecast-slot {
+  background-color: rgba(10, 26, 54, 0.46);
+}
+
+.mirai-notch.mirai-light .mirai-code-card {
+  background-color: rgba(255, 255, 255, 0.72);
+  border-color: rgba(18, 60, 120, 0.16);
+}
+.mirai-notch.mirai-light .mirai-code-text {
+  color: #0c1d36;
+}
+.mirai-notch.mirai-light .mirai-speed-chip {
+  color: #0f4791;
+  background-color: rgba(23, 96, 189, 0.12);
+}
+.mirai-notch.mirai-light .mirai-speed-chip:hover {
+  color: #08182e;
+  background-color: rgba(23, 96, 189, 0.22);
+}
+.mirai-notch.mirai-light .mirai-forecast-slot {
+  background-color: rgba(255, 255, 255, 0.64);
+}

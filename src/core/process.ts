@@ -2,36 +2,39 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {newerVersion, releaseApiUrl} from './releases';
 
-// Prefer the signed-in GitHub CLI when available, falling back to GitHub's public releases API.
+// Prefer GitHub's public releases API when a fetcher is supplied, falling back to gh CLI.
 export async function checkRelease(
   cancel: Gio.Cancellable,
   fetch?: (url: string, cancel: Gio.Cancellable) => Promise<string>,
 ) {
-  try {
-    const tag = await transform(
-      [
-        'gh',
-        'release',
-        'view',
-        '--repo',
-        'github.com/poggufanz/mirai',
-        '--json',
-        'tagName',
-        '--jq',
-        '.tagName',
-      ],
-      '',
-      cancel,
-      15000,
-    );
-    return newerVersion(tag);
-  } catch (error) {
-    if (cancel.is_cancelled() || !fetch) throw error;
-    const body = await fetch(releaseApiUrl, cancel);
-    const data = JSON.parse(body) as {tag_name?: unknown};
-    if (typeof data.tag_name !== 'string') throw new Error('Unrecognised release');
-    return newerVersion(data.tag_name);
+  if (fetch) {
+    try {
+      const body = await fetch(releaseApiUrl, cancel);
+      const data = JSON.parse(body) as {tag_name?: unknown};
+      if (typeof data.tag_name !== 'string') throw new Error('Unrecognised release');
+      return newerVersion(data.tag_name);
+    } catch (error) {
+      if (cancel.is_cancelled()) throw error;
+      // Fall back to gh CLI when the public API is rate-limited or unreachable.
+    }
   }
+  const tag = await transform(
+    [
+      'gh',
+      'release',
+      'view',
+      '--repo',
+      'github.com/poggufanz/mirai',
+      '--json',
+      'tagName',
+      '--jq',
+      '.tagName',
+    ],
+    '',
+    cancel,
+    15000,
+  );
+  return newerVersion(tag);
 }
 
 // Bounded subprocess requests, with no private input in the command line.

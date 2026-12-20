@@ -5,7 +5,7 @@ import type {Media} from './mpris';
 import {widgetPair} from './pages';
 import type {Planner} from './planner';
 import {checkRelease, transform} from './process';
-import {forecast, type Weather} from './weather';
+import {extendedForecast, forecast, type DailyPoint, type HourlyPoint, type Weather} from './weather';
 import {Web, WebError, type HttpCache} from './web';
 
 const halfHour = 1800000;
@@ -18,6 +18,7 @@ export class Services {
   readonly web = new Web();
   lyrics = empty();
   weather?: Weather;
+  weatherDetails?: {hourly: HourlyPoint[]; daily: DailyPoint[]};
   weatherStatus = '';
   private weatherKey = '';
   private weatherUntil = 0;
@@ -53,13 +54,13 @@ export class Services {
       }
     }
     this.advance();
-    this.changed();
+    this.changed('lyrics');
   }
 
   constructor(
     private planner: Planner,
     private path: string,
-    private changed: () => void,
+    private changed: (domain: 'lyrics' | 'weather' | 'calendar') => void,
   ) {}
 
   watchReleases(notify: (version: string) => void) {
@@ -196,12 +197,12 @@ export class Services {
             if (oldest !== undefined) this.lyricCache.delete(oldest);
           }
           this.advance();
-          this.changed();
+          this.changed('lyrics');
         },
         (message) => {
           this.lyrics.failed = true;
           this.lyrics.status = message;
-          this.changed();
+          this.changed('lyrics');
         },
       );
     });
@@ -212,7 +213,7 @@ export class Services {
     if (!this.lastMedia) return;
     this.song = '';
     this.updateMedia(this.lastMedia);
-    this.changed();
+    this.changed('lyrics');
   }
 
   private advance() {
@@ -237,6 +238,7 @@ export class Services {
     this.weatherKey = query;
     if (!active || !samePlace) {
       this.weather = undefined;
+      this.weatherDetails = undefined;
       this.weatherAttempt = 0;
       this.weatherValidator = {};
     }
@@ -250,26 +252,33 @@ export class Services {
           const url = 'https://api.met.no/weatherapi/locationforecast/2.0/compact?' + query;
           const text = await this.web.get(url, cancel, {cache: this.weatherValidator});
           if (this.weatherValidator.notModified && this.weather)
-            return {data: this.weather, expires: this.weatherValidator.expires};
-          const result = forecast(JSON.parse(text));
+            return {
+              data: this.weather,
+              details: this.weatherDetails,
+              expires: this.weatherValidator.expires,
+            };
+          const parsed = JSON.parse(text);
+          const result = forecast(parsed);
           if (!result) throw new WebError('No forecast for this location.');
-          return {data: result, expires: this.weatherValidator.expires};
+          const details = extendedForecast(parsed, result.time, this.planner.place.zone);
+          return {data: result, details, expires: this.weatherValidator.expires};
         },
-        ({data, expires}) => {
+        ({data, details, expires}) => {
           this.weatherAttempt = 0;
           this.weather = data;
+          this.weatherDetails = details;
           this.weatherStatus = '';
           const wait = expires ? Math.max(900000, Math.min(7200000, expires - Date.now())) : halfHour;
           this.weatherUntil = Date.now() + wait;
           this.life.after('weather', wait, () => this.updateWeather(true));
-          this.changed();
+          this.changed('weather');
         },
         (message) => {
           const delay = backoff[Math.min(this.weatherAttempt++, backoff.length - 1)];
           this.weatherUntil = Date.now() + delay;
           this.weatherStatus = message;
           this.life.after('weather', delay, () => this.updateWeather(true));
-          this.changed();
+          this.changed('weather');
         },
       );
     });
@@ -278,7 +287,7 @@ export class Services {
   retryWeather() {
     this.weatherAttempt = 0;
     this.updateWeather(true);
-    this.changed();
+    this.changed('weather');
   }
 
   updateCalendar(reset = true) {
@@ -300,34 +309,64 @@ export class Services {
       async (cancel) => {
         const raw = await this.web.credential('calendar', cancel);
         const feeds = decodeCalendarFeeds(raw).filter((f) => f.enabled);
-        if (!feeds.length) throw new WebError('Add an iCal calendar link in Preferences.');
+        if (!feeds.length) throw new WebError('Add an iCal calendar link in Preferences.', 'config');
         const activeIds = new Set(feeds.map((f) => f.id));
         for (const id of this.feedCaches.keys()) if (!activeIds.has(id)) this.feedCaches.delete(id);
         for (const id of this.feedEvents.keys()) if (!activeIds.has(id)) this.feedEvents.delete(id);
+        const fetched = await Promise.all(
+          feeds.map(async (feed) => {
+            const cache = this.feedCaches.get(feed.id) ?? {};
+            this.feedCaches.set(feed.id, cache);
+            try {
+              const data = await this.web.get(feed.url, cancel, {
+                maxBytes: 8 * 1024 * 1024,
+                cache,
+                publicOnly: true,
+              });
+              return {feed, data, notModified: !!cache.notModified, ok: true as const};
+            } catch (error) {
+              return {feed, error, ok: false as const};
+            }
+          }),
+        );
+        if (cancel.is_cancelled()) return null;
+        const failedNames: string[] = [];
+        const batch: {id: string; data: string}[] = [];
         let succeeded = 0;
         let lastError: unknown;
-        for (const feed of feeds) {
-          if (cancel.is_cancelled()) return null;
-          const cache = this.feedCaches.get(feed.id) ?? {};
-          this.feedCaches.set(feed.id, cache);
-          try {
-            const data = await this.web.get(feed.url, cancel, {
-              maxBytes: 8 * 1024 * 1024,
-              cache,
-              publicOnly: true,
-            });
-            succeeded++;
-            if (cache.notModified) continue;
-            const result = await transform(['gjs', '-m', this.path + '/calendar.js'], data, cancel);
-            const events = JSON.parse(result) as CalendarEvent[];
-            if (!Array.isArray(events)) throw new WebError('Could not read the calendar.');
-            this.feedEvents.set(
-              feed.id,
-              events.map((ev) => ({...ev, color: feed.color, calendar: feed.name})),
-            );
-          } catch (error) {
-            if (cancel.is_cancelled()) throw error;
-            lastError = error;
+        for (const res of fetched) {
+          if (!res.ok) {
+            failedNames.push(res.feed.name);
+            lastError = res.error;
+            continue;
+          }
+          succeeded++;
+          if (!res.notModified) batch.push({id: res.feed.id, data: res.data});
+        }
+        if (batch.length) {
+          const output = await transform(
+            ['gjs', '-m', this.path + '/calendar.js'],
+            JSON.stringify({feeds: batch}),
+            cancel,
+            20000,
+          );
+          const parsed = JSON.parse(output) as {
+            results?: Record<string, {events?: CalendarEvent[]; error?: string}>;
+          };
+          if (!parsed?.results) throw new WebError('Could not read the calendar.');
+          for (const item of batch) {
+            const feed = feeds.find((f) => f.id === item.id)!;
+            const entry = parsed.results[item.id];
+            if (Array.isArray(entry?.events)) {
+              this.feedEvents.set(
+                feed.id,
+                entry.events.map((ev) => ({...ev, color: feed.color, calendar: feed.name})),
+              );
+            } else {
+              failedNames.push(feed.name);
+              succeeded = Math.max(0, succeeded - 1);
+              lastError = new WebError('Could not parse ' + feed.name + '.');
+            }
           }
         }
         if (!succeeded && lastError) throw lastError;
@@ -339,7 +378,9 @@ export class Services {
         merged.sort((a, b) => a.start - b.start);
         return {
           events: merged,
-          warning: succeeded < feeds.length ? 'Some calendars could not refresh.' : '',
+          warning: failedNames.length
+            ? 'Could not refresh: ' + failedNames.slice(0, 3).join(', ')
+            : '',
         };
       },
       (result) => {
@@ -351,13 +392,13 @@ export class Services {
           this.planner.calendarStatus = '';
         }
         this.life.after('calendar', halfHour, () => this.updateCalendar(false));
-        this.changed();
+        this.changed('calendar');
       },
       (message) => {
         const delay = backoff[Math.min(this.calendarAttempt++, backoff.length - 1)];
         this.planner.calendarStatus = message;
         this.life.after('calendar', delay, () => this.updateCalendar(false));
-        this.changed();
+        this.changed('calendar');
       },
     );
   }
@@ -365,7 +406,7 @@ export class Services {
   retryCalendar() {
     this.calendarAttempt = 0;
     this.updateCalendar(false);
-    this.changed();
+    this.changed('calendar');
   }
 
   destroy() {

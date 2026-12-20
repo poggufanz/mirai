@@ -11,6 +11,7 @@ import {
   filterHistoryResult,
   isImageToken,
   mergeFiles,
+  mergeFilesReport,
   remember,
   removeFile,
   selectFiles,
@@ -36,6 +37,7 @@ let autoRemove = !!initial.autoRemove;
 let images: Record<string, ClipboardImage> = initial.images ?? {};
 let pinned = new Set<string>(initial.pinned ?? []);
 let paused = !!initial.paused;
+let canUndoClipboard = !!initial.canUndoClipboard;
 let showingHistory = Boolean(initial.showHistory && enabled);
 let searchQuery = '';
 let searchTimer = 0;
@@ -55,6 +57,111 @@ function cleanupPopovers() {
     pop.unparent();
   }
   popovers.clear();
+}
+
+function quickPreview(uri: string) {
+  try {
+    Gio.DBus.session.call(
+      'org.gnome.NautilusPreviewer',
+      '/org/gnome/NautilusPreviewer',
+      'org.gnome.NautilusPreviewer',
+      'ShowFile',
+      new GLib.Variant('(sib)', [uri, 0, false]),
+      null,
+      Gio.DBusCallFlags.NONE,
+      2000,
+      null,
+      (bus, res) => {
+        try {
+          bus!.call_finish(res);
+        } catch {
+          try {
+            Gio.AppInfo.launch_default_for_uri(uri, null);
+          } catch {
+            flashCopied('Preview unavailable');
+          }
+        }
+      },
+    );
+  } catch {
+    try {
+      Gio.AppInfo.launch_default_for_uri(uri, null);
+    } catch {
+      flashCopied('Preview unavailable');
+    }
+  }
+}
+
+function findShareTool(): {cmd: string; uri: boolean} | undefined {
+  for (const [cmd, uri] of [
+    ['kdeconnect-handler', true],
+    ['gsconnect', true],
+    ['localsend', false],
+    ['xdg-email', false],
+  ] as const) {
+    if (GLib.find_program_in_path(cmd)) return {cmd, uri};
+  }
+  return undefined;
+}
+
+function shareFile(uri: string) {
+  const tool = findShareTool();
+  if (!tool) {
+    flashCopied('No share app found');
+    return;
+  }
+  try {
+    const target = tool.uri ? uri : (Gio.File.new_for_uri(uri).get_path() ?? uri);
+    const argv = tool.cmd === 'xdg-email' ? [tool.cmd, '--attach', target] : [tool.cmd, target];
+    Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+    flashCopied('Opened in ' + tool.cmd);
+  } catch {
+    flashCopied('Could not share file');
+  }
+}
+
+function compressToZip(uris: string[]) {
+  const paths = uris
+    .map((u) => Gio.File.new_for_uri(u).get_path())
+    .filter((p): p is string => !!p);
+  if (!paths.length) return;
+  const first = Gio.File.new_for_path(paths[0]);
+  const dir = first.get_parent()?.get_path();
+  if (!dir) return;
+  const baseName = paths.length === 1 ? first.get_basename()! : 'mirai-files';
+  let dest = GLib.build_filenamev([dir, baseName + '.zip']);
+  for (let i = 2; GLib.file_test(dest, GLib.FileTest.EXISTS) && i < 100; i++) {
+    dest = GLib.build_filenamev([dir, baseName + '-' + i + '.zip']);
+  }
+  const py =
+    'import os, sys, zipfile\n' +
+    'dest = sys.argv[1]\n' +
+    'with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:\n' +
+    '    for p in sys.argv[2:]:\n' +
+    '        if os.path.isdir(p):\n' +
+    '            root = os.path.dirname(p)\n' +
+    '            for d, _, fs in os.walk(p):\n' +
+    '                for f in fs:\n' +
+    '                    fp = os.path.join(d, f)\n' +
+    '                    z.write(fp, os.path.relpath(fp, root))\n' +
+    '        elif os.path.isfile(p):\n' +
+    '            z.write(p, os.path.basename(p))\n';
+  try {
+    const proc = Gio.Subprocess.new(['python3', '-c', py, dest, ...paths], Gio.SubprocessFlags.NONE);
+    proc.wait_check_async(null, (p, res) => {
+      try {
+        if (!p!.wait_check_finish(res)) throw new Error();
+        const result = mergeFilesReport(files, [Gio.File.new_for_path(dest).get_uri()]);
+        files = result.files;
+        flashCopied(result.skipped > 0 ? '32 files · Shelf full' : 'Compressed to ZIP');
+        update();
+      } catch {
+        flashCopied('Could not create ZIP');
+      }
+    });
+  } catch {
+    flashCopied('Could not create ZIP');
+  }
 }
 
 function showInFiles(uri: string) {
@@ -140,7 +247,9 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
         padding: 2px 6px;
       }
       .file:hover, button:hover { background: rgba(18,84,168,0.11); }
-      .file.selected, .file.active, button:checked { background: rgba(23,96,189,0.18); color: #0b3c7d; }
+      .file.selected, button:checked { background: rgba(23,96,189,0.18); color: #0b3c7d; }
+      .file.active { box-shadow: inset 0 0 0 1px #1760bd; }
+      .file.selected.active { background: rgba(23,96,189,0.28); box-shadow: inset 0 0 0 1px #0b3c7d; color: #08182e; }
       .thumb { border-radius: 5px; }
       button { color: #163760; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
       .file { padding: 1px 6px; }
@@ -159,13 +268,15 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
       .tray { background: ${color}; border-radius: 0 0 16px 16px; padding: 5px 16px 14px; }
       .tray:drop(active) { box-shadow: inset 0 0 0 1px #dbeaff; }
       .file, .drop-zone, entry {
-        background: rgba(255,255,255,0.12);
-        border: 1px solid rgba(255,255,255,0.22);
+        background: rgba(10,26,54,0.44);
+        border: 1px solid rgba(219,234,255,0.26);
         border-radius: 10px;
         padding: 2px 6px;
       }
-      .file:hover, button:hover { background: rgba(255,255,255,0.18); }
-      .file.selected, .file.active, button:checked { background: rgba(255,255,255,0.26); color: #ffffff; }
+      .file:hover, button:hover { background: rgba(10,26,54,0.58); }
+      .file.selected, button:checked { background: rgba(23,96,189,0.52); color: #ffffff; }
+      .file.active { box-shadow: inset 0 0 0 1px #dbeaff; }
+      .file.selected.active { background: rgba(23,96,189,0.68); box-shadow: inset 0 0 0 1px #ffffff; color: #ffffff; }
       .thumb { border-radius: 5px; }
       button { color: #e8f2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
       .file { padding: 1px 6px; }
@@ -174,7 +285,7 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
       entry { color: #ffffff; padding: 4px 10px; font-size: 13px; }
       entry:focus-within { border-color: #ffffff; }
       .caption, entry placeholder, entry text placeholder { color: #e2eeff; font-size: 12px; opacity: 1; }
-      .drop-zone { border: 1px dashed rgba(255,255,255,0.34); padding: 8px 12px; }
+      .drop-zone { border: 1px dashed rgba(219,234,255,0.38); padding: 8px 12px; }
     `);
     return;
   }
@@ -189,7 +300,9 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
       padding: 2px 6px;
     }
     .file:hover, button:hover { background: rgba(255,255,255,0.10); }
-    .file.selected, .file.active, button:checked { background: rgba(182,205,255,0.18); color: #e2ebff; }
+    .file.selected, button:checked { background: rgba(182,205,255,0.18); color: #e2ebff; }
+    .file.active { box-shadow: inset 0 0 0 1px #b6cdff; }
+    .file.selected.active { background: rgba(182,205,255,0.28); box-shadow: inset 0 0 0 1px #dfeaff; color: #ffffff; }
     .thumb { border-radius: 5px; }
     button { color: #d4e2ff; font-size: 12px; min-height: 22px; min-width: 20px; padding: 4px 6px; border-radius: 8px; }
     .file { padding: 1px 6px; }
@@ -339,9 +452,13 @@ function updateActiveRow() {
       if (idx === activeIndex) {
         child.add_css_class('active');
         const adj = scroll.get_vadjustment();
-        const top = idx * 38;
-        if (top < adj.value) adj.value = top;
-        else if (top + 38 > adj.value + adj.page_size) adj.value = Math.max(0, top + 38 - adj.page_size);
+        const [ok, bounds] = child.compute_bounds(list);
+        if (ok) {
+          const top = bounds.get_y();
+          const h = bounds.get_height();
+          if (top < adj.value) adj.value = top;
+          else if (top + h > adj.value + adj.page_size) adj.value = Math.max(0, top + h - adj.page_size);
+        }
       } else {
         child.remove_css_class('active');
       }
@@ -391,6 +508,7 @@ function draw() {
   multi.visible = !showingHistory;
   multi.sensitive = files.length > 0;
   add.visible = !showingHistory;
+  undoClear.visible = showingHistory ? canUndoClipboard : !!clearedState;
   clear.label = selected.size ? 'Remove (' + selected.size + ')' : 'Clear';
   const unpinnedCount = history.filter((item) => !pinned.has(item)).length;
   clear.sensitive = (showingHistory ? unpinnedCount : texts.length + files.length) > 0;
@@ -544,12 +662,17 @@ function card(value: string, file: boolean, rowIdx: number) {
     pathBtn.connect('clicked', copyPath);
     row.append(openBtn);
     row.append(pathBtn);
-    attachContextMenu(row, [
+    const group = selected.has(value) ? files.filter((uri) => selected.has(uri)) : [value];
+    const menuActions: [string, () => void][] = [
       ['Open', openFile],
+      ['Quick Preview', () => quickPreview(value)],
       ['Show in Files', () => showInFiles(value)],
       ['Copy path', copyPath],
-      ['Remove', removeItem],
-    ]);
+      ['Compress to ZIP', () => compressToZip(group)],
+    ];
+    if (findShareTool()) menuActions.push(['Share', () => shareFile(value)]);
+    menuActions.push(['Remove', removeItem]);
+    attachContextMenu(row, menuActions);
   } else if (showingHistory) {
     const isPinned = pinned.has(value);
     const pinBtn = new Gtk.ToggleButton({
@@ -698,6 +821,13 @@ search.connect('changed', () => {
   });
 });
 undoClear.connect('clicked', () => {
+  if (showingHistory) {
+    if (!canUndoClipboard) return;
+    canUndoClipboard = false;
+    undoClear.visible = false;
+    send({undoClipboard: true});
+    return;
+  }
   if (!clearedState) return;
   files = clearedState.files;
   texts = clearedState.texts;
@@ -733,9 +863,15 @@ drop.connect('drop', (_target, items) => {
     .get_files()
     .filter((f) => f.is_native())
     .map((f) => f.get_uri());
-  if (!incoming.length || files.length === 32) return false;
-  files = mergeFiles(files, incoming);
+  if (!incoming.length) return false;
+  const result = mergeFilesReport(files, incoming);
+  if (result.added === 0 && result.skipped > 0) {
+    flashCopied('32 files · Shelf full');
+    return false;
+  }
+  files = result.files;
   showingHistory = false;
+  if (result.skipped > 0) flashCopied(result.added + ' added · ' + result.skipped + ' skipped (limit 32)');
   update();
   return true;
 });
@@ -772,6 +908,10 @@ keys.connect('key-pressed', (_controller, key) => {
       return true;
     }
     return false;
+  }
+  if (key === Gdk.KEY_space && selected.size > 0 && win.get_focus() !== editor) {
+    quickPreview([...selected][0]);
+    return true;
   }
   if (key !== Gdk.KEY_Escape) return false;
   send({close: true});
@@ -834,6 +974,13 @@ function read(control: Gio.DataInputStream) {
         const nextPaused = !!next.paused;
         if (paused !== nextPaused) redraw = true;
         paused = nextPaused;
+      }
+      if (next.canUndoClipboard !== undefined) {
+        const nextUndo = !!next.canUndoClipboard;
+        if (canUndoClipboard !== nextUndo) {
+          canUndoClipboard = nextUndo;
+          if (showingHistory) redraw = true;
+        }
       }
       if (next.history !== undefined) {
         history = next.history;

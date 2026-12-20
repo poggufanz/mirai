@@ -186,6 +186,7 @@ export class MediaCard {
   private lyricsToggle = iconButton('Toggle lyrics pane', 'view-dual-symbolic', () => {
     this.showSplitLyrics = !this.showSplitLyrics;
     this.applySplit();
+    this.rerenderLyrics();
     this.resize();
   });
   private shuffleBtn = iconButton(
@@ -220,9 +221,15 @@ export class MediaCard {
     () => this.command('Loop'),
     'mirai-transport-extra',
   );
+  private speedBtn = action(
+    '1×',
+    () => this.cycleSpeed(),
+    'mirai-speed-chip',
+  );
   private scope = new Lifetime();
   private syncing = false;
   private dragging = false;
+  private volDragging = false;
   private editing = false;
   private split = false;
   private showSplitLyrics = true;
@@ -230,19 +237,29 @@ export class MediaCard {
   private wave?: Clutter.Timeline;
   private activeLyricLabel?: St.Label;
   private lastLyricsData?: Lyrics;
+  private lastLyricsSource = '';
+  private lastLyricsEnabled = true;
   private lastMedia?: Media;
   private lastKaraoke = '';
   private lastTrack?: string;
+  private lastOutputSig = '';
+  private outputsDirty = true;
+  private volumeDirty = true;
+  private mutedPrevVolume = 0.7;
   private sink = new Lifetime();
   private appSink = new Lifetime();
   private volume = new Slider(0);
+  private muteBtn: St.Button;
   private volTargetBtn: St.Button;
   private sound: St.BoxLayout;
   private preferAppVolume = () => false;
   private setPreferAppVolume = (_next: boolean) => {};
   private syncVolumeFn = () => {};
+  private syncOutputsFn = () => {};
+  private raisePlayerFn = () => {};
   private lastSource = '';
   private lastIdentity = '';
+  private lastCount = 0;
   private outputLabel = singleLine('', 'mirai-caption');
   private outputChevron = icon('pan-down-symbolic', 13);
   private outputList = stack('mirai-output-list');
@@ -251,7 +268,8 @@ export class MediaCard {
   private outputsOpen = false;
   private outputIds = new Set<number>();
   private source = new Marquee('mirai-caption', false);
-  private cover = button('Switch player', () => this.cycle(), 'mirai-cover');
+  private cover: St.Button;
+  private raiseBtn: St.Button;
   private lyricLines = stack('mirai-lyrics');
   private lyricOffsetRow = row();
   private lyricBody = stack();
@@ -262,6 +280,7 @@ export class MediaCard {
     () => {
       this.wrapLyrics = !this.wrapLyrics;
       this.lastLyric = '';
+      this.rerenderLyrics();
       this.resize();
     },
     this.lyricLines,
@@ -277,9 +296,22 @@ export class MediaCard {
     private shiftLyrics: (delta: number) => void = () => {},
     preferAppVolume: () => boolean = () => false,
     setPreferAppVolume: (next: boolean) => void = () => {},
+    raisePlayer: () => void = () => {},
   ) {
     this.preferAppVolume = preferAppVolume;
     this.setPreferAppVolume = setPreferAppVolume;
+    this.raisePlayerFn = raisePlayer;
+    this.cover = button(
+      'Open player',
+      () => {
+        if (this.lastCount > 1) this.cycle();
+        else this.raisePlayerFn();
+      },
+      'mirai-cover',
+    );
+    this.raiseBtn = iconButton('Open player window', 'external-link-symbolic', () => this.raisePlayerFn(), 'mirai-small');
+    this.raiseBtn.visible = false;
+    this.muteBtn = iconButton('Mute', 'audio-volume-high-symbolic', () => this.toggleMute(), 'mirai-small');
     this.volTargetBtn = action(
       'System',
       () => {
@@ -289,7 +321,7 @@ export class MediaCard {
       'mirai-vol-target',
     );
     this.volTargetBtn.visible = false;
-    this.sound = row(icon('audio-volume-high-symbolic', 15), this.volume, this.volTargetBtn);
+    this.sound = row(this.muteBtn, this.volume, this.volTargetBtn);
     for (let i = 0; i < 5; i++) {
       const bar = new St.Widget({style_class: 'mirai-bar', height: 16, y_align: center});
       bar.set_pivot_point(0.5, 0.5);
@@ -300,7 +332,7 @@ export class MediaCard {
     this.cover.set_child(this.art);
     header.add_child(this.cover);
     const copy = new St.BoxLayout({...column, style_class: 'mirai-copy', x_expand: true});
-    copy.add_child(this.title.actor);
+    copy.add_child(row(this.title.actor, this.raiseBtn));
     copy.add_child(this.artist.actor);
     copy.add_child(this.source.actor);
     this.headerScroll.set_child(copy);
@@ -323,6 +355,7 @@ export class MediaCard {
     this.back15.visible = false;
     this.fwd15.visible = false;
     this.loopBtn.visible = false;
+    this.speedBtn.visible = false;
     this.transport.add_child(this.lyricsToggle);
     this.transport.add_child(this.shuffleBtn);
     this.transport.add_child(this.back15);
@@ -331,6 +364,7 @@ export class MediaCard {
     this.transport.add_child(this.next);
     this.transport.add_child(this.fwd15);
     this.transport.add_child(this.loopBtn);
+    this.transport.add_child(this.speedBtn);
     this.leftCol.add_child(this.transport);
     this.outputLabel.x_expand = true;
     this.outputToggle = listButton(
@@ -339,6 +373,7 @@ export class MediaCard {
         this.outputsOpen = !this.outputsOpen;
         this.outputList.visible = this.outputsOpen;
         this.outputChevron.icon_name = this.outputsOpen ? 'pan-up-symbolic' : 'pan-down-symbolic';
+        if (this.outputsOpen && this.outputsDirty) this.syncOutputsFn();
         this.resize();
       },
       row(icon('audio-speakers-symbolic', 13), this.outputLabel, this.outputChevron),
@@ -353,6 +388,12 @@ export class MediaCard {
     this.actor.add_child(this.leftCol);
     this.actor.add_child(this.divider);
     this.actor.add_child(this.rightCol);
+    this.actor.connect('notify::visible', () => {
+      if (this.actor.visible) {
+        if (this.volumeDirty) this.syncVolumeFn();
+        if (this.outputsDirty) this.syncOutputsFn();
+      }
+    });
     this.volume.add_style_class_name('mirai-seek');
     this.volume.accessible_name = 'Output volume';
     type MixerStreamLike = {
@@ -384,6 +425,35 @@ export class MediaCard {
     let writing = false;
     let boundMode: 'sink' | 'app' | 'mpris' = 'sink';
     let boundAppStream: MixerStreamLike | null = null;
+    const setMuteIcon = (level: number, muted: boolean) => {
+      const band = muted || level <= 0.001 ? 'muted' : level < 0.34 ? 'low' : level < 0.67 ? 'medium' : 'high';
+      (this.muteBtn.get_child() as St.Icon).icon_name = 'audio-volume-' + band + '-symbolic';
+      this.muteBtn.accessible_name = muted || level <= 0.001 ? 'Unmute' : 'Mute';
+    };
+    this.toggleMuteFn = () => {
+      if (boundMode === 'mpris') {
+        const cur = clamp(this.lastMedia?.volume ?? 0, 0, 1);
+        if (cur > 0.01) {
+          this.mutedPrevVolume = cur;
+          writing = true;
+          this.volume.value = 0;
+          writing = false;
+          setMuteIcon(0, true);
+          void this.command('Volume', 0);
+        } else {
+          const restore = this.mutedPrevVolume > 0.05 ? this.mutedPrevVolume : 0.7;
+          writing = true;
+          this.volume.value = restore;
+          writing = false;
+          setMuteIcon(restore, false);
+          void this.command('Volume', restore);
+        }
+        return;
+      }
+      const stream = boundMode === 'app' ? boundAppStream : mixer.get_default_sink();
+      if (!stream) return;
+      stream.change_is_muted(!stream.is_muted);
+    };
     const findAppStream = (): MixerStreamLike | null => {
       if (!this.lastMedia || this.lastMedia.track === '/preview' || !mixer.get_sink_inputs) return null;
       const inputs = mixer.get_sink_inputs() ?? [];
@@ -398,6 +468,11 @@ export class MediaCard {
       return inputs.find((s, idx) => (s.id ?? idx) === matched) ?? null;
     };
     const syncOutputs = () => {
+      if (!this.actor.visible && !this.outputsOpen) {
+        this.outputsDirty = true;
+        return;
+      }
+      this.outputsDirty = false;
       const devices: {label: string; active: boolean; select: () => void}[] = [];
       const activeSink = mixer.get_default_sink();
       const activeSinkId = activeSink?.id ?? -1;
@@ -442,11 +517,15 @@ export class MediaCard {
       }
       this.outputRow.visible = devices.length > 1;
       if (!this.outputRow.visible) {
+        this.lastOutputSig = '';
         this.outputsOpen = false;
         this.outputList.visible = false;
         this.outputList.destroy_all_children();
         return;
       }
+      const sig = devices.map((d) => (d.active ? '*' : '') + d.label).join('\n');
+      if (sig === this.lastOutputSig) return;
+      this.lastOutputSig = sig;
       const current = devices.find((d) => d.active) ?? devices[0];
       this.outputLabel.text = current.label;
       this.outputList.destroy_all_children();
@@ -464,7 +543,13 @@ export class MediaCard {
         this.outputList.add_child(item);
       }
     };
-    const sync = () => {
+    this.syncOutputsFn = syncOutputs;
+    const syncVolume = () => {
+      if (!this.actor.visible && this.volumeDirty === false && this.lastTrack !== undefined) {
+        this.volumeDirty = true;
+        return;
+      }
+      this.volumeDirty = false;
       this.sink.close();
       this.sink = new Lifetime();
       this.appSink.close();
@@ -475,60 +560,91 @@ export class MediaCard {
       const hasPerApp = !!appStream || canMprisVol;
       this.volTargetBtn.visible = hasPerApp;
       const wantApp = hasPerApp && this.preferAppVolume();
-      this.volTargetBtn.label = wantApp ? 'App' : 'System';
+      const appLabel = (this.lastIdentity || this.lastSource || 'App').trim().slice(0, 11) || 'App';
+      this.volTargetBtn.label = wantApp ? appLabel : 'System';
       this.volTargetBtn.checked = wantApp;
-      this.volTargetBtn.accessible_name = wantApp ? 'Switch to system volume' : 'Switch to app volume';
+      const backend = appStream ? 'Mixer' : 'MPRIS';
+      this.volTargetBtn.accessible_name = wantApp
+        ? 'Controlling ' + appLabel + ' (' + backend + '). Switch to system volume'
+        : 'Controlling system volume. Switch to ' + appLabel;
       boundAppStream = wantApp && appStream ? appStream : null;
       boundMode = wantApp ? (appStream ? 'app' : 'mpris') : 'sink';
       this.volume.accessible_name = wantApp ? 'Player volume' : 'Output volume';
       this.sound.visible = wantApp || !!sinkStream;
-      syncOutputs();
       if (boundMode === 'app' && boundAppStream) {
         const target = boundAppStream;
         const update = () => {
+          if (this.volDragging) return;
+          const level = clamp(target.is_muted ? 0 : target.volume / mixer.get_vol_max_norm(), 0, 1);
           writing = true;
-          this.volume.value = clamp(target.is_muted ? 0 : target.volume / mixer.get_vol_max_norm(), 0, 1);
+          this.volume.value = level;
           writing = false;
+          setMuteIcon(level, target.is_muted);
         };
         for (const key of ['volume', 'is-muted'] as const)
           this.appSink.signal(target, target.connect(`notify::${key}`, update));
         update();
       } else if (boundMode === 'mpris') {
-        writing = true;
-        this.volume.value = clamp(this.lastMedia?.volume ?? 1, 0, 1);
-        writing = false;
+        if (!this.volDragging) {
+          const level = clamp(this.lastMedia?.volume ?? 1, 0, 1);
+          writing = true;
+          this.volume.value = level;
+          writing = false;
+          setMuteIcon(level, level <= 0.001);
+        }
       } else if (sinkStream) {
         const update = () => {
-          writing = true;
-          this.volume.value = clamp(
+          if (this.volDragging) return;
+          const level = clamp(
             sinkStream.is_muted ? 0 : sinkStream.volume / mixer.get_vol_max_norm(),
             0,
             1,
           );
+          writing = true;
+          this.volume.value = level;
           writing = false;
+          setMuteIcon(level, sinkStream.is_muted);
         };
         for (const key of ['volume', 'is-muted'] as const)
           this.sink.signal(sinkStream, sinkStream.connect(`notify::${key}`, update));
         update();
       }
     };
-    this.syncVolumeFn = sync;
+    this.syncVolumeFn = syncVolume;
+    const volDrag: {connect(signal: 'drag-begin' | 'drag-end', fn: () => void): number} =
+      this.volume as Slider & {
+        connect(signal: 'drag-begin' | 'drag-end', fn: () => void): number;
+      };
+    volDrag.connect('drag-begin', () => {
+      this.volDragging = true;
+    });
+    volDrag.connect('drag-end', () => {
+      this.volDragging = false;
+      if (boundMode === 'mpris') void this.command('Volume', clamp(this.volume.value, 0, 1));
+    });
     this.volume.connect('notify::value', () => {
       if (writing || !this.volume.reactive) return;
+      const next = clamp(this.volume.value, 0, 1);
+      setMuteIcon(next, next <= 0.001);
       if (boundMode === 'mpris') {
-        const next = clamp(this.volume.value, 0, 1);
         this.scope.after('mpris-vol', 80, () => void this.command('Volume', next));
         return;
       }
       const stream = boundMode === 'app' ? boundAppStream : mixer.get_default_sink();
       if (!stream) return;
-      const value = Math.round(this.volume.value * mixer.get_vol_max_norm());
+      const value = Math.round(next * mixer.get_vol_max_norm());
       if (stream.set_volume(value)) stream.push_volume();
       if (stream.is_muted !== !value) stream.change_is_muted(!value);
     });
-    this.scope.signal(mixer, mixer.connect('default-sink-changed', sync));
-    this.scope.signal(mixer, mixer.connect('stream-added', sync));
-    this.scope.signal(mixer, mixer.connect('stream-removed', sync));
+    this.scope.signal(
+      mixer,
+      mixer.connect('default-sink-changed', () => {
+        syncVolume();
+        syncOutputs();
+      }),
+    );
+    this.scope.signal(mixer, mixer.connect('stream-added', syncVolume));
+    this.scope.signal(mixer, mixer.connect('stream-removed', syncVolume));
     this.scope.signal(
       mixer,
       mixer.connect('output-added', (_m: unknown, id: number) => {
@@ -547,7 +663,8 @@ export class MediaCard {
       mixer,
       mixer.connect('active-output-update', () => syncOutputs()),
     );
-    sync();
+    syncVolume();
+    syncOutputs();
     // Shell registers these two signals on its Slider subclass in ui/slider.js.
     const drag: {connect(signal: 'drag-begin' | 'drag-end', fn: () => void): number} = this.seek as Slider & {
       connect(signal: 'drag-begin' | 'drag-end', fn: () => void): number;
@@ -564,6 +681,26 @@ export class MediaCard {
       this.editing = true;
       this.scope.after('seek', 140, () => this.commit());
     });
+  }
+
+  private toggleMuteFn = () => {};
+  private toggleMute() {
+    this.toggleMuteFn();
+  }
+
+  private cycleSpeed() {
+    const m = this.lastMedia;
+    if (!m || m.track === '/preview') return;
+    const lo = m.minRate ?? 1;
+    const hi = m.maxRate ?? 1;
+    if (lo >= hi) return;
+    const steps = [0.75, 1, 1.25, 1.5, 2].filter((r) => r >= lo - 0.001 && r <= hi + 0.001);
+    if (steps.length < 2) return;
+    const cur = m.rate ?? 1;
+    const idx = steps.findIndex((r) => Math.abs(r - cur) < 0.08);
+    const next = steps[(idx + 1) % steps.length];
+    this.speedBtn.label = (Number.isInteger(next) ? next : next.toFixed(2).replace(/0$/, '')) + '×';
+    void this.command('Rate', next);
   }
 
   private commit() {
@@ -662,6 +799,11 @@ export class MediaCard {
     this.fwd15.visible = showSkip;
   }
 
+  private rerenderLyrics() {
+    if (this.lastLyricsData)
+      this.lyrics(this.lastLyricsData, this.lastLyricsSource, this.lastCount, this.split, this.lastLyricsEnabled);
+  }
+
   lyrics(data: Lyrics, source: string, count: number, split = false, lyricsEnabled = true) {
     if (this.split !== split) {
       this.split = split;
@@ -669,7 +811,11 @@ export class MediaCard {
       this.lastLyric = '';
     }
     this.applySplit();
-    this.cover.reactive = this.cover.can_focus = count > 1;
+    this.lastCount = count;
+    this.lastLyricsSource = source;
+    this.lastLyricsEnabled = lyricsEnabled;
+    this.cover.reactive = this.cover.can_focus = count > 1 || !!(this.lastMedia?.canRaise || this.lastMedia?.desktopEntry);
+    this.raiseBtn.visible = count > 1 && !!(this.lastMedia?.canRaise || this.lastMedia?.desktopEntry);
     this.source.visible = count > 1;
     this.source.text = count > 1 ? source + '  ·  Click artwork to switch' : '';
 
@@ -742,7 +888,7 @@ export class MediaCard {
     }
     const head = GLib.markup_escape_text(spoken, -1);
     const tail = GLib.markup_escape_text((spoken ? ' ' : '') + upcoming, -1);
-    item.clutter_text.set_markup(head + '<span alpha="46%">' + tail + '</span>');
+    item.clutter_text.set_markup(head + '<span alpha="64%">' + tail + '</span>');
   }
 
   artwork(cover: Gio.Icon) {
@@ -768,6 +914,9 @@ export class MediaCard {
     const prevVol = this.lastMedia?.volume;
     const prevCanVol = this.lastMedia?.canVolume;
     this.lastMedia = m;
+    const canOpen = !!(m.canRaise || m.desktopEntry);
+    this.cover.reactive = this.cover.can_focus = this.lastCount > 1 || canOpen;
+    this.raiseBtn.visible = this.lastCount > 1 && canOpen;
     this.volume.reactive = this.volume.can_focus = m.track !== '/preview';
     const track = JSON.stringify([m.track, m.title, m.artist]);
     if (track !== this.lastTrack || prevCanVol !== m.canVolume || (this.preferAppVolume() && prevVol !== m.volume)) {
@@ -799,6 +948,12 @@ export class MediaCard {
     ] as const) {
       b.reactive = b.can_focus = enabled;
       b.opacity = enabled || m.track === '/preview' ? 255 : 92;
+    }
+    const canSpeed = m.track !== '/preview' && (m.minRate ?? 1) < (m.maxRate ?? 1);
+    this.speedBtn.visible = canSpeed;
+    if (canSpeed) {
+      const rate = m.rate ?? 1;
+      this.speedBtn.label = (Number.isInteger(rate) ? rate : rate.toFixed(2).replace(/0$/, '')) + '×';
     }
     this.syncExtras(m);
     this.seek.reactive = this.seek.can_focus = m.seekable;

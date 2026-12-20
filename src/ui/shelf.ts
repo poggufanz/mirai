@@ -10,6 +10,7 @@ import St from 'gi://St';
 import {Lifetime} from '../core/lifetime';
 import {mergeFiles, validText, type SurfaceTone, type TrayMessage} from '../core/files';
 import {fallbackTint, paint} from '../core/surface';
+import {deleteFile, readFileBytes, readFileText, uriExists, writeFileText} from '../core/storage';
 import {ClipboardHistory} from '../core/clipboard';
 import {action, listButton, icon, label, copy, iconButton, row, scrollable, space, stack} from './widgets';
 
@@ -33,6 +34,7 @@ export class QuickShelf {
   private backdrop?: St.Widget;
   private revealed = false;
   private loaded = false;
+  private loadGen = 0;
   private fileLabel = label('File tray', 'mirai-title');
   private fileRow = listButton(
     'Open file shelf',
@@ -115,54 +117,42 @@ export class QuickShelf {
   private loadShelf() {
     if (this.loaded) return;
     this.loaded = true;
-    const path = shelfPath();
-    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return;
-    try {
-      const [ok, raw] = GLib.file_get_contents(path);
-      if (!ok) return;
-      const data = JSON.parse(new TextDecoder().decode(raw)) as {files?: unknown; texts?: unknown};
-      const rawFiles = Array.isArray(data.files) ? (data.files as string[]) : [];
-      this.files = mergeFiles([], rawFiles).filter((uri) => {
-        try {
-          return Gio.File.new_for_uri(uri).query_exists(null);
-        } catch {
-          return false;
-        }
-      });
-      this.texts = Array.isArray(data.texts)
-        ? [...new Set(data.texts.filter(validText))].slice(0, 32)
-        : [];
-      this.syncLabel();
-    } catch {
-      this.files = [];
-      this.texts = [];
-    }
+    const token = ++this.loadGen;
+    void readFileText(shelfPath()).then(async (text) => {
+      if (!text || token !== this.loadGen || !this.fileRow.visible || this.life.closed) return;
+      try {
+        const data = JSON.parse(text) as {files?: unknown; texts?: unknown};
+        const rawFiles = Array.isArray(data.files) ? (data.files as string[]) : [];
+        const candidates = mergeFiles([], rawFiles);
+        const exists = await Promise.all(candidates.map((uri) => uriExists(uri)));
+        if (token !== this.loadGen || !this.fileRow.visible || this.life.closed) return;
+        const validFiles = candidates.filter((_, idx) => exists[idx]);
+        const validTexts = Array.isArray(data.texts)
+          ? [...new Set(data.texts.filter(validText))].slice(0, 32)
+          : [];
+        this.files = mergeFiles(this.files, validFiles);
+        this.texts = [...new Set([...this.texts, ...validTexts])].slice(0, 32);
+        this.syncLabel();
+        this.updateTray('full');
+      } catch {
+        /* Corrupt shelf file is ignored. */
+      }
+    });
   }
 
   private saveShelf() {
-    try {
-      const path = shelfPath();
-      if (!this.files.length && !this.texts.length) {
-        if (GLib.file_test(path, GLib.FileTest.EXISTS)) Gio.File.new_for_path(path).delete(null);
-        return;
-      }
-      GLib.mkdir_with_parents(GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai']), 0o700);
-      GLib.file_set_contents(
-        path,
-        new TextEncoder().encode(JSON.stringify({files: this.files, texts: this.texts})),
-      );
-    } catch {
-      /* Shelf persistence is best-effort. */
+    this.loadGen++;
+    const path = shelfPath();
+    if (!this.files.length && !this.texts.length) {
+      void deleteFile(path);
+      return;
     }
+    void writeFileText(path, JSON.stringify({files: this.files, texts: this.texts}));
   }
 
   private wipeShelf() {
-    try {
-      const path = shelfPath();
-      if (GLib.file_test(path, GLib.FileTest.EXISTS)) Gio.File.new_for_path(path).delete(null);
-    } catch {
-      /* Ignore cleanup errors. */
-    }
+    this.loadGen++;
+    void deleteFile(shelfPath());
   }
 
   private pasteToFocused() {
@@ -296,6 +286,7 @@ export class QuickShelf {
         pinned: this.history.pinned,
         images: this.history.imageRecord,
         paused: this.history.paused,
+        canUndoClipboard: this.history.canUndo,
         showHistory,
       });
       return;
@@ -311,6 +302,7 @@ export class QuickShelf {
       pinned: this.history.pinned,
       images: this.history.imageRecord,
       paused: this.history.paused,
+      canUndoClipboard: this.history.canUndo,
       showHistory,
     });
   }
@@ -324,23 +316,19 @@ export class QuickShelf {
       this.saveShelf();
     } else if ('copyImage' in message) {
       const meta = this.history.imageMeta(message.copyImage);
-      if (meta && GLib.file_test(meta.path, GLib.FileTest.IS_REGULAR)) {
-        try {
-          const [ok, bytes] = GLib.file_get_contents(meta.path);
-          if (ok && bytes.length) {
-            St.Clipboard.get_default().set_content(
-              St.ClipboardType.CLIPBOARD,
-              meta.mime,
-              new GLib.Bytes(bytes),
-            );
-            if (message.closeAfter) {
-              this.close();
-              if (this.settings.get_boolean('clipboard-paste')) this.pasteToFocused();
-            }
+      if (meta) {
+        void readFileBytes(meta.path).then((bytes) => {
+          if (!bytes || !bytes.length || this.life.closed) return;
+          St.Clipboard.get_default().set_content(
+            St.ClipboardType.CLIPBOARD,
+            meta.mime,
+            new GLib.Bytes(bytes),
+          );
+          if (message.closeAfter) {
+            this.close();
+            if (this.settings.get_boolean('clipboard-paste')) this.pasteToFocused();
           }
-        } catch {
-          /* Ignore unreadable image files. */
-        }
+        });
       }
     } else if ('copy' in message && validText(message.copy)) {
       copy(message.copy);
@@ -352,6 +340,7 @@ export class QuickShelf {
     else if ('pause' in message) this.history.setPaused(!!message.pause);
     else if ('autoRemove' in message) this.settings.set_boolean('shelf-auto-remove', !!message.autoRemove);
     else if ('view' in message) this.viewingHistory = message.view === 'history';
+    else if ('undoClipboard' in message) this.history.undo();
     else if ('clear' in message) this.history.clear();
     else if ('remove' in message) this.history.clear(message.remove);
   }

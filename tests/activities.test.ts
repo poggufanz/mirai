@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
+  activeMeeting,
   day,
   calendarDays,
   dailyLog,
@@ -10,6 +11,7 @@ import {
   decodeNotes,
   decodeTasks,
   encodeCalendarFeeds,
+  filterNotes,
   indexEventsByDay,
   moon,
   onDay,
@@ -40,6 +42,7 @@ import {
   openaiQuestion,
   question,
   readRates,
+  splitCodeBlocks,
   translated,
   UndoBuffer,
   type ChatTurn,
@@ -63,7 +66,7 @@ import {cities, methodFor, schedule, validZone, worldClock, zoneTime} from '../s
 import {albumTint, charcoal, drawerBudget, fallbackTint, paint, trayHeight} from '../src/core/surface';
 import {Pomodoro} from '../src/core/timer';
 import {installedVersion, newerVersion} from '../src/core/releases';
-import {forecast} from '../src/core/weather';
+import {extendedForecast, forecast, formatTemp} from '../src/core/weather';
 
 const date = '2026-12-16';
 test('only newer stable private release tags produce an update', () => {
@@ -146,14 +149,26 @@ test('daily progress survives serialization, is nonnegative, and retained for 18
   assert.deepEqual(decodeNotes('bad-json'), []);
   const notes = decodeNotes(
     JSON.stringify([
-      {id: '1', text: 'First', updated: 100},
+      {id: '1', text: 'First', updated: 100, title: 'Welcome', pinned: true},
       {id: '', text: 'Bad', updated: 100},
       {id: '2', text: 'x'.repeat(3001), updated: 100},
-      ...Array.from({length: 25}, (_, i) => ({id: 'n' + i, text: 'note ' + i, updated: i})),
+      ...Array.from({length: 60}, (_, i) => ({id: 'n' + i, text: 'note ' + i, updated: i})),
     ]),
   );
-  assert.equal(notes.length, 19);
+  assert.equal(notes.length, 50);
   assert.equal(notes[0].id, '1');
+  const found = filterNotes(
+    [
+      {id: 'a', text: 'buy milk', updated: 10},
+      {id: 'b', text: 'weekly sync', title: 'Work', updated: 20, pinned: true},
+      {id: 'c', text: 'work notes', updated: 30},
+    ],
+    'work',
+  );
+  assert.deepEqual(
+    found.map((f) => f.note.id),
+    ['b', 'c'],
+  );
 });
 
 test('focus skips do not earn sessions, full rounds get the long break', () => {
@@ -296,6 +311,13 @@ test('local math follows operator precedence and rejects invalid text and non-fi
   assert.equal(calculate('sqrt(144) ='), 12);
   assert.equal(calculate('15% of 240 ='), 36);
   assert.equal(calculate('25% dari 800'), 200);
+  assert.equal(calculate('ans + 5', 37), 42);
+  assert.equal(calculate('ans * 2'), undefined);
+  assert.deepEqual(splitCodeBlocks('Before\n```ts\nconst x = 1;\n```\nAfter'), [
+    {code: false, text: 'Before'},
+    {code: true, lang: 'ts', text: 'const x = 1;'},
+    {code: false, text: 'After'},
+  ]);
   assert.equal(isLiveExpression('12 * 8'), true);
   assert.equal(isLiveExpression('10 km to mi'), true);
   assert.equal(isLiveExpression('hello world'), false);
@@ -518,6 +540,83 @@ test('weather drops stale and invalid samples and uses local low, high and night
   });
   assert.equal(forecast({}, now), undefined);
   assert.equal(forecast({properties: {timeseries: [sample(0, NaN)]}}, now), undefined);
+  assert.equal(formatTemp(20, 'c', 'en-US'), '20°C');
+  assert.equal(formatTemp(20, 'f', 'id-ID'), '68°F');
+  assert.equal(formatTemp(20, 'auto', 'en-US'), '68°F');
+  assert.equal(formatTemp(20, 'auto', 'id-ID'), '20°C');
+  const ext = extendedForecast(
+    {
+      properties: {
+        timeseries: [
+          sample(0, 20),
+          sample(3, 22),
+          sample(6, 25),
+          sample(9, 24),
+          sample(12, 21),
+          sample(30, 19),
+          sample(54, 23),
+        ],
+      },
+    },
+    now,
+    'UTC',
+  );
+  assert.equal(ext.hourly.length, 4);
+  assert.ok(ext.daily.length >= 2 && ext.daily.length <= 5);
+});
+test('activeMeeting prioritizes linked and live meetings within lead window', () => {
+  const now = Date.UTC(2026, 11, 20, 10, 0);
+  const events = [
+    {title: 'All day', start: now - 3600000, end: now + 3600000, allDay: true},
+    {title: 'Later', start: now + 60 * 60000, end: now + 90 * 60000, allDay: false, link: 'https://meet.google.com/a'},
+    {title: 'No link live', start: now - 5 * 60000, end: now + 25 * 60000, allDay: false},
+    {title: 'Standup', start: now + 5 * 60000, end: now + 35 * 60000, allDay: false, link: 'https://meet.google.com/b'},
+  ];
+  const m = activeMeeting(events, now, 10);
+  assert.ok(m);
+  assert.equal(m.event.title, 'Standup');
+  assert.equal(m.live, false);
+  assert.equal(m.minutesLeft, 5);
+});
+test('fast-forward recurrence handles BYDAY, MONTHLY and YEARLY safely without losing events', () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'BEGIN:VEVENT',
+    'UID:byday',
+    'DTSTART:20200106T090000Z',
+    'DTEND:20200106T093000Z',
+    'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR',
+    'SUMMARY:Weekday standup',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:monthly',
+    'DTSTART:20190115T100000Z',
+    'DTEND:20190115T110000Z',
+    'RRULE:FREQ=MONTHLY',
+    'SUMMARY:Monthly review',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:yearly',
+    'DTSTART:20151220T120000Z',
+    'DTEND:20151220T130000Z',
+    'RRULE:FREQ=YEARLY',
+    'SUMMARY:Anniversary',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:leap',
+    'DTSTART:20200229T120000Z',
+    'DTEND:20200229T130000Z',
+    'RRULE:FREQ=YEARLY',
+    'SUMMARY:Leap day',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
+  const parsed = parseCalendar(ics, Date.UTC(2026, 11, 15), Date.UTC(2027, 0, 15));
+  assert.ok(parsed.some((e) => e.title === 'Weekday standup'));
+  assert.ok(parsed.some((e) => e.title === 'Monthly review'));
+  assert.ok(parsed.some((e) => e.title === 'Anniversary'));
 });
 
 test('calendar parses local dates, IANA time zones and recurring exceptions without duplicates', () => {

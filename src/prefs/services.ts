@@ -17,13 +17,19 @@ export function control(title: string, clicked: () => void, icon?: string) {
   return b;
 }
 
-export function linkAccount(service: 'gemini' | 'calendar', settings: Gio.Settings, web: Web) {
+export function linkAccount(
+  service: 'gemini' | 'calendar',
+  settings: Gio.Settings,
+  web: Web,
+  leadRows: Adw.PreferencesRow[] = [],
+) {
   if (service === 'calendar') return linkCalendars(settings, web);
   const group = new Adw.PreferencesGroup({
     title: 'Ask Mirai and Translate',
     description:
       'Use Google Gemini (AI Studio or Vertex AI Express), local Ollama on loopback, or an OpenAI-compatible HTTPS API. Keys stay in GNOME Keyring.',
   });
+  for (const row of leadRows) group.add(row);
   const field = new Adw.PasswordEntryRow({title: 'API key'});
   field.set_name('mirai-gemini-secret');
   const status = new Adw.ActionRow({title: 'Checking GNOME Keyring…'});
@@ -37,12 +43,15 @@ export function linkAccount(service: 'gemini' | 'calendar', settings: Gio.Settin
     const provider = settings.get_string('gemini-provider');
     if (provider === 'ollama') {
       stored = false;
-      field.sensitive = false;
-      saveBtn.sensitive = false;
-      removeBtn.sensitive = false;
+      field.visible = false;
+      saveBtn.visible = false;
+      removeBtn.visible = false;
       status.title = 'No API key required for local Ollama';
       return;
     }
+    field.visible = true;
+    saveBtn.visible = true;
+    removeBtn.visible = true;
     field.sensitive = true;
     saveBtn.sensitive = true;
     const slot = activeSlot();

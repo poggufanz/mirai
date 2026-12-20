@@ -196,7 +196,14 @@ export function reminders(task: Task) {
 }
 
 export type Daily = {water: number; sessions: number; minutes: number};
-export type QuickNote = {id: string; text: string; updated: number};
+export type QuickNote = {
+  id: string;
+  text: string;
+  updated: number;
+  title?: string;
+  pinned?: boolean;
+};
+
 export function decodeNotes(raw: string): QuickNote[] {
   try {
     const data: unknown = JSON.parse(raw);
@@ -211,12 +218,52 @@ export function decodeNotes(raw: string): QuickNote[] {
           typeof item.text === 'string' &&
           item.text.length <= 3000 &&
           typeof item.updated === 'number' &&
-          Number.isFinite(item.updated),
+          Number.isFinite(item.updated) &&
+          (item.title === undefined || (typeof item.title === 'string' && item.title.length <= 120)) &&
+          (item.pinned === undefined || typeof item.pinned === 'boolean'),
       )
-      .slice(0, 19);
+      .slice(0, 50);
   } catch {
     return [];
   }
+}
+
+export function filterNotes(notes: QuickNote[], query: string): {index: number; note: QuickNote}[] {
+  const needle = query.trim().toLowerCase();
+  const entries = notes
+    .map((note, index) => ({index, note}))
+    .filter(({note}) => {
+      if (!needle) return true;
+      return (
+        (note.title ?? '').toLowerCase().includes(needle) || note.text.toLowerCase().includes(needle)
+      );
+    });
+  entries.sort((a, b) => Number(!!b.note.pinned) - Number(!!a.note.pinned) || b.note.updated - a.note.updated);
+  return entries;
+}
+
+export function activeMeeting(
+  events: CalendarEvent[],
+  nowMs: number,
+  leadMinutes: number,
+): {event: CalendarEvent; live: boolean; minutesLeft: number} | undefined {
+  const leadMs = Math.max(0, leadMinutes) * 60000;
+  const candidates = events.filter(
+    (e) => !e.allDay && e.end > nowMs && e.start <= nowMs + leadMs,
+  );
+  if (!candidates.length) return undefined;
+  candidates.sort((a, b) => {
+    const linkDiff = Number(!!b.link) - Number(!!a.link);
+    if (linkDiff) return linkDiff;
+    const liveA = a.start <= nowMs ? 1 : 0;
+    const liveB = b.start <= nowMs ? 1 : 0;
+    if (liveA !== liveB) return liveB - liveA;
+    return a.start - b.start;
+  });
+  const event = candidates[0];
+  const live = event.start <= nowMs;
+  const minutesLeft = Math.max(0, Math.ceil(((live ? event.end : event.start) - nowMs) / 60000));
+  return {event, live, minutesLeft};
 }
 export function weeklyMinutes(log: Record<string, Daily>, now: Date) {
   let total = 0;

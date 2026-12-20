@@ -1,8 +1,10 @@
 import Adw from 'gi://Adw';
 import Gdk from 'gi://Gdk';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {parseDate} from '../core/agenda';
+import {exportBackup, parseBackup} from '../core/backup';
 import {activities, allPages, pages, widgetIds, widgets} from '../core/pages';
 import {cities, methods, type Place} from '../core/prayer';
 import {aiEndpointUrl, Web} from '../core/web';
@@ -164,7 +166,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   select(
     behavior,
     'monitor-mode',
-    'Fullscreen display',
+    'Display',
     ['primary', 'active'],
     ['Primary monitor', 'Follow active monitor'],
   );
@@ -203,12 +205,129 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Battery saver',
     'Reduce animations and disable background blur while discharging',
   );
+  const backup = group(
+    main,
+    'Backup and reset',
+    'Export or import Mirai settings as JSON. Keyring credentials are never included.',
+  );
+  const includePersonalRow = new Adw.ActionRow({
+    title: 'Include personal data',
+    subtitle: 'Include tasks, daily log, and quick notes in exports',
+  });
+  const includePersonalSwitch = new Gtk.Switch({valign: Gtk.Align.CENTER});
+  includePersonalRow.add_suffix(includePersonalSwitch);
+  includePersonalRow.activatable_widget = includePersonalSwitch;
+  backup.add(includePersonalRow);
+  const backupRow = new Adw.ActionRow({
+    title: 'Backup file',
+    subtitle: 'Save or restore a Mirai backup JSON file',
+  });
+  const exportBtn = control('Export', () => {
+    const dialog = new Gtk.FileDialog({title: 'Export Mirai settings', initial_name: 'mirai-backup.json'});
+    dialog.save(window, null, (_d, res) => {
+      let file: Gio.File;
+      try {
+        file = dialog.save_finish(res);
+      } catch {
+        return;
+      }
+      const schema = settings.settings_schema;
+      const entries: Record<string, unknown> = {};
+      for (const key of schema.list_keys()) {
+        entries[key] = settings.get_value(key).recursiveUnpack();
+      }
+      const json = exportBackup(entries, includePersonalSwitch.active);
+      file.replace_contents_bytes_async(
+        new GLib.Bytes(new TextEncoder().encode(json)),
+        null,
+        false,
+        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        null,
+        (f, writeRes) => {
+          try {
+            f!.replace_contents_finish(writeRes);
+            backupRow.subtitle = 'Exported to ' + (file.get_basename() ?? 'backup file');
+          } catch {
+            backupRow.subtitle = 'Could not write backup file.';
+          }
+        },
+      );
+    });
+  });
+  const importBtn = control('Import', () => {
+    const dialog = new Gtk.FileDialog({title: 'Import Mirai settings'});
+    dialog.open(window, null, (_d, res) => {
+      let file: Gio.File;
+      try {
+        file = dialog.open_finish(res);
+      } catch {
+        return;
+      }
+      file.load_contents_async(null, (f, loadRes) => {
+        try {
+          const [ok, raw] = f!.load_contents_finish(loadRes);
+          if (!ok || !raw) throw new Error();
+          const parsed = parseBackup(new TextDecoder().decode(raw));
+          if ('error' in parsed) {
+            backupRow.subtitle = parsed.error;
+            return;
+          }
+          const schema = settings.settings_schema;
+          const validKeys = new Set(schema.list_keys());
+          let applied = 0;
+          for (const [key, val] of Object.entries(parsed.settings)) {
+            if (!validKeys.has(key)) continue;
+            const sig = schema.get_key(key).get_value_type().dup_string();
+            try {
+              const variant = new GLib.Variant(sig, val);
+              settings.set_value(key, variant);
+              applied++;
+            } catch {
+              /* Skip mismatched values. */
+            }
+          }
+          backupRow.subtitle = 'Imported ' + applied + (applied === 1 ? ' setting' : ' settings');
+        } catch {
+          backupRow.subtitle = 'Could not read backup file.';
+        }
+      });
+    });
+  });
+  backupRow.add_suffix(exportBtn);
+  backupRow.add_suffix(importBtn);
+  backup.add(backupRow);
+  const resetRow = new Adw.ActionRow({
+    title: 'Reset to defaults',
+    subtitle: 'Restore every Mirai preference to its default value',
+  });
+  const resetBtn = control('Reset', () => {
+    const dialog = new Adw.AlertDialog({
+      heading: 'Reset Mirai settings?',
+      body: 'This restores all preferences to their default values. Keyring credentials remain untouched.',
+    });
+    dialog.add_response('cancel', 'Cancel');
+    dialog.add_response('reset', 'Reset');
+    dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+    dialog.connect('response', (_d, id) => {
+      if (id !== 'reset') return;
+      for (const key of settings.settings_schema.list_keys()) {
+        if (key === 'debug-state' || key === 'credential-revision') continue;
+        settings.reset(key);
+      }
+      resetRow.subtitle = 'Settings restored to defaults.';
+    });
+    dialog.present(window);
+  });
+  resetRow.add_suffix(resetBtn);
+  backup.add(resetRow);
   const hud = group(main, 'System indicators', 'Critical and actionable notifications stay in GNOME.');
   toggle(hud, 'enable-hud', 'Show live system updates');
   const hudRows: Gtk.Widget[] = [];
   for (const [id, label] of [
     ['volume', 'Volume'],
     ['brightness', 'Brightness'],
+    ['keyboard-backlight', 'Keyboard backlight'],
+    ['microphone', 'Microphone mute'],
     ['battery', 'Power and charging'],
     ['keyboard', 'Caps Lock and input language'],
     ['banners', 'Simple notification banners'],
@@ -481,6 +600,14 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'MET Norway forecast',
     'Sends rounded coordinates when a weather widget is in use. Data from MET Norway, CC BY 4.0.',
   );
+  const weatherUnit = select(
+    weather,
+    'weather-unit',
+    'Temperature unit',
+    ['auto', 'c', 'f'],
+    ['Automatic', 'Celsius (°C)', 'Fahrenheit (°F)'],
+  );
+  couple('enable-weather', [weatherUnit]);
 
   const services = page('Services', 'network-server-symbolic');
   const shortcuts = group(
@@ -503,6 +630,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ],
     ['mirai-calendar', 'Calendar and tasks', ['enable-tasks'], false],
     ['mirai-focus', 'Focus timer', ['enable-timer'], false],
+    ['mirai-notes', 'Quick notes', ['enable-today'], false],
     ['mirai-privacy', 'Privacy mode', [], false],
   ];
   for (const [key, name, deps, anyMode] of shortcutItems) {
@@ -602,19 +730,29 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     /^[a-zA-Z0-9_]+(?:\+[a-zA-Z0-9_]+){0,5}$/.test(v) ? null : 'Use language codes like eng+ind',
   );
   couple('enable-ocr', [ocrLang]);
-  const ai = linkAccount('gemini', settings, web);
-  select(
-    ai,
-    'gemini-provider',
-    'Service',
-    ['studio', 'vertex', 'ollama', 'openai'],
-    [
+  const providerRow = new Adw.ComboRow({
+    title: 'Service',
+    model: Gtk.StringList.new([
       'Google AI Studio (Gemini)',
       'Vertex AI Express (Gemini)',
       'Local Ollama (OpenAI-compatible)',
       'Cloud OpenAI-compatible',
-    ],
-  );
+    ]),
+  });
+  const providerValues = ['studio', 'vertex', 'ollama', 'openai'] as const;
+  providerRow.set_name('mirai-gemini-provider');
+  const syncProvider = () =>
+    (providerRow.selected = Math.max(0, providerValues.indexOf(settings.get_string('gemini-provider') as (typeof providerValues)[number])));
+  syncProvider();
+  const providerWatchId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'gemini-provider') syncProvider();
+  });
+  unbind.push(() => settings.disconnect(providerWatchId));
+  providerRow.connect('notify::selected', () => {
+    const value = providerValues[providerRow.selected];
+    if (value) settings.set_string('gemini-provider', value);
+  });
+  const ai = linkAccount('gemini', settings, web, [providerRow]);
   const geminiModel = validatedText(ai, 'gemini-model', 'Gemini model', (v) =>
     /^gemini-[a-zA-Z0-9._-]{1,100}$/.test(v) ? null : 'Invalid Gemini model name',
   );
@@ -634,9 +772,14 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   const syncAiFields = () => {
     const provider = settings.get_string('gemini-provider');
     const isGemini = provider === 'studio' || provider === 'vertex';
-    geminiModel.sensitive = isGemini;
-    aiEndpoint.sensitive = !isGemini;
-    aiModel.sensitive = !isGemini;
+    geminiModel.visible = isGemini;
+    aiEndpoint.visible = !isGemini;
+    aiModel.visible = !isGemini;
+    if (provider === 'ollama')
+      aiEndpoint.title = 'API endpoint URL (default http://127.0.0.1:11434/v1/chat/completions)';
+    else if (provider === 'openai')
+      aiEndpoint.title = 'API endpoint URL (e.g. https://api.openai.com/v1/chat/completions)';
+    else aiEndpoint.title = 'API endpoint URL';
   };
   syncAiFields();
   const aiProviderId = settings.connect('changed::gemini-provider', syncAiFields);

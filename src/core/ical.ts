@@ -61,6 +61,8 @@ function instant(time: Time, event: Event) {
   return at;
 }
 
+const plainWeekdays = new Set(['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']);
+
 function fastForwardStart(event: Event, from: number): Time | undefined {
   const rrule = event.component.getFirstPropertyValue('rrule') as
     | {
@@ -73,19 +75,55 @@ function fastForwardStart(event: Event, from: number): Time | undefined {
     | null
     | undefined;
   if (!rrule || rrule.count) return undefined;
-  if (rrule.parts && Object.keys(rrule.parts).length > 0) return undefined;
   if (event.component.getFirstProperty('rdate')) return undefined;
+  const parts = rrule.parts ?? {};
+  const partKeys = Object.keys(parts);
   const freq = rrule.freq;
-  if (freq !== 'DAILY' && freq !== 'WEEKLY') return undefined;
-  const stepDays = (rrule.interval || 1) * (freq === 'WEEKLY' ? 7 : 1);
+  const interval = Math.max(1, rrule.interval || 1);
   const startMs = roughMs(event.startDate);
   const targetMs = from - 32 * dayMs;
   if (startMs >= targetMs) return undefined;
-  const steps = Math.floor((targetMs - startMs) / (stepDays * dayMs));
-  if (steps <= 0) return undefined;
-  const jumped = event.startDate.clone();
-  jumped.adjust(steps * stepDays, 0, 0, 0);
-  return jumped;
+  if (freq === 'DAILY' || freq === 'WEEKLY') {
+    if (partKeys.length > 0) {
+      if (partKeys.length !== 1 || partKeys[0] !== 'BYDAY') return undefined;
+      const byday = parts.BYDAY;
+      if (!Array.isArray(byday) || !byday.every((tok) => typeof tok === 'string' && plainWeekdays.has(tok)))
+        return undefined;
+    }
+    const stepDays = interval * (freq === 'WEEKLY' ? 7 : 1);
+    const steps = Math.floor((targetMs - startMs) / (stepDays * dayMs));
+    if (steps <= 0) return undefined;
+    const jumped = event.startDate.clone();
+    jumped.adjust(steps * stepDays, 0, 0, 0);
+    return jumped;
+  }
+  if (freq === 'MONTHLY' && partKeys.length === 0 && event.startDate.day <= 28) {
+    const target = new Date(targetMs);
+    const monthsDiff =
+      (target.getUTCFullYear() - event.startDate.year) * 12 +
+      (target.getUTCMonth() + 1 - event.startDate.month);
+    const steps = Math.floor(monthsDiff / interval);
+    if (steps <= 0) return undefined;
+    const totalMonths = event.startDate.month - 1 + steps * interval;
+    const jumped = event.startDate.clone();
+    jumped.year += Math.floor(totalMonths / 12);
+    jumped.month = (totalMonths % 12) + 1;
+    return roughMs(jumped) < targetMs ? jumped : undefined;
+  }
+  if (
+    freq === 'YEARLY' &&
+    partKeys.length === 0 &&
+    !(event.startDate.month === 2 && event.startDate.day === 29)
+  ) {
+    const target = new Date(targetMs);
+    const yearsDiff = target.getUTCFullYear() - event.startDate.year;
+    const steps = Math.floor(yearsDiff / interval);
+    if (steps <= 0) return undefined;
+    const jumped = event.startDate.clone();
+    jumped.year += steps * interval;
+    return roughMs(jumped) < targetMs ? jumped : undefined;
+  }
+  return undefined;
 }
 
 function isExpiredSeries(event: Event, from: number, hasExceptions: boolean) {
