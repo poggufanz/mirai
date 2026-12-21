@@ -1006,9 +1006,13 @@ export class Notch {
             this.card.updateKaraoke(this.services.lyricPosition, data.length);
           } else if (lyric && this.last === 'media' && this.settings.get_boolean('compact-lyrics')) {
             const line = this.services.lyrics.lines[this.services.lyrics.index]?.text ?? '';
+            if (Boolean(line) !== this.bar.hasLyric) {
+              this.render();
+              return;
+            }
             const expandLyrics = this.settings.get_string('compact-lyrics-mode') === 'expand';
             this.bar.lyric(line, !this.saving, expandLyrics);
-            if (expandLyrics) this.relayout();
+            this.relayout();
           }
           const wavesLive = this.card.waves.visible && !this.hidden && !this.saving && motionAllowed();
           this.spectrum.setActive(
@@ -1021,8 +1025,7 @@ export class Notch {
               debug: this.debug,
               wavesVisible: this.card.waves.visible,
               transientHud: !!this.hud && !this.tab,
-              compactLyricsVisible:
-                this.settings.get_boolean('compact-lyrics') && this.services.lyrics.lines.length > 0,
+              compactLyricsVisible: this.bar.hasLyric,
               ringVisible: this.settings.get_string('status-ring') !== 'off',
             }),
           );

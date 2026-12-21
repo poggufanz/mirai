@@ -342,6 +342,10 @@ export class DateBar {
     return !!this.hud;
   }
 
+  get hasLyric() {
+    return this.line.visible;
+  }
+
   get ready() {
     return this.alive && this.host.mapped;
   }
@@ -375,6 +379,10 @@ export class DateBar {
     this.line.text = line;
     this.lyricClone.text = line;
     this.line.visible = this.lyricClip.visible = !!line;
+    if (this.line.visible) {
+      this.card.waves.visible = false;
+      if (!this.hud && !this.meetingActive) this.left.accessible_name = line;
+    }
     if (!line) {
       this.stopLyricMarquee();
       this.lyricClip.width = -1;
