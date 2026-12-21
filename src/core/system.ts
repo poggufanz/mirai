@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
 import * as Keyboard from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import St from 'gi://St';
@@ -16,6 +17,8 @@ import {
   type Power,
 } from './state';
 
+export type HudAction = {label: string; invoke: () => void};
+
 export type Hud = {
   kind: HudKind;
   icon: string;
@@ -25,6 +28,7 @@ export type Hud = {
   level?: number;
   activate?: () => void;
   action?: () => void;
+  actions?: HudAction[];
 };
 type Osd51 = {
   _showOsdWindow(
@@ -81,6 +85,7 @@ export class SystemController {
     private show: (hud: Hud) => boolean,
     private dismiss: () => void,
     private mutedApps: () => string = () => '',
+    private interactiveBanners: () => boolean = () => false,
   ) {}
 
   start() {
@@ -158,6 +163,74 @@ export class SystemController {
     connectSource();
     this.watchBanners();
     this.watchKeyboard();
+    this.watchBluetooth();
+  }
+
+  private watchBluetooth() {
+    const cancel = new Gio.Cancellable();
+    this.scope.own(() => cancel.cancel());
+    try {
+      const subId = Gio.DBus.system.signal_subscribe(
+        'org.bluez',
+        'org.freedesktop.DBus.Properties',
+        'PropertiesChanged',
+        null,
+        'org.bluez.Device1',
+        Gio.DBusSignalFlags.NONE,
+        (_bus, _sender, objPath, _iface, _signal, params) => {
+          if (this.scope.closed || !params || !objPath) return;
+          try {
+            const [, changed] = params.deepUnpack<[string, Record<string, GLib.Variant>]>();
+            if (!changed || !('Connected' in changed)) return;
+            const connected = Boolean(changed.Connected?.deepUnpack());
+            Gio.DBus.system.call(
+              'org.bluez',
+              objPath,
+              'org.freedesktop.DBus.Properties',
+              'GetAll',
+              new GLib.Variant('(s)', ['org.bluez.Device1']),
+              null,
+              Gio.DBusCallFlags.NO_AUTO_START,
+              1500,
+              cancel,
+              (bus, res) => {
+                if (this.scope.closed || cancel.is_cancelled()) return;
+                let name = 'Bluetooth device';
+                let icon = connected ? 'bluetooth-active-symbolic' : 'bluetooth-disabled-symbolic';
+                try {
+                  const reply = bus!.call_finish(res);
+                  const [props] = reply.deepUnpack<[Record<string, GLib.Variant>]>();
+                  const alias = String(props?.Alias?.deepUnpack() || props?.Name?.deepUnpack() || '').trim();
+                  if (alias) name = alias.slice(0, 64);
+                  const rawIcon = String(props?.Icon?.deepUnpack() || '');
+                  if (connected && rawIcon) {
+                    if (rawIcon.includes('headset') || rawIcon.includes('headphone') || rawIcon.includes('audio'))
+                      icon = 'audio-headphones-symbolic';
+                    else if (rawIcon.includes('mouse')) icon = 'input-mouse-symbolic';
+                    else if (rawIcon.includes('keyboard')) icon = 'input-keyboard-symbolic';
+                    else if (rawIcon.includes('gaming') || rawIcon.includes('joypad'))
+                      icon = 'input-gaming-symbolic';
+                  }
+                } catch {
+                  /* fallback to generic Bluetooth name */
+                }
+                this.show({
+                  kind: 'bluetooth',
+                  icon,
+                  title: name,
+                  detail: connected ? 'Connected' : 'Disconnected',
+                });
+              },
+            );
+          } catch {
+            /* ignore malformed BlueZ signal */
+          }
+        },
+      );
+      this.scope.own(() => Gio.DBus.system.signal_unsubscribe(subId));
+    } catch {
+      /* BlueZ unavailable in headless sessions */
+    }
   }
 
   private watchBanners() {
@@ -168,8 +241,9 @@ export class SystemController {
       bin,
       bin.connect('child-added', () => {
         const n = tray._notification;
-        if (!n || n.urgency === Urgency.CRITICAL || n.actions.length || n.source?.policy.forceExpanded)
-          return;
+        if (!n || n.urgency === Urgency.CRITICAL || n.source?.policy.forceExpanded) return;
+        const rawActions = n.actions ?? [];
+        if (rawActions.length > 0 && (!this.interactiveBanners() || rawActions.length > 3)) return;
         const app = n.source?.title || '';
         const title = n.title ?? '';
         if (isAppMuted(app, title, this.mutedApps())) return;
@@ -181,6 +255,19 @@ export class SystemController {
           (typeof sourceIcon?.iconName === 'string' && sourceIcon.iconName) ||
           (sourceIcon?.icon instanceof Gio.ThemedIcon ? sourceIcon.icon.get_names()[0] : '') ||
           'mail-unread-symbolic';
+        const actions: HudAction[] | undefined = rawActions.length
+          ? rawActions.slice(0, 2).map((act) => {
+              const a = act as {label?: string; activate?(): void; callback?(): void};
+              return {
+                label: String(a.label || 'Action').slice(0, 20),
+                invoke: () => {
+                  if (tray._notification !== n) return;
+                  if (typeof a.activate === 'function') a.activate();
+                  else a.callback?.();
+                },
+              };
+            })
+          : undefined;
         const preview: Hud = {
           kind: 'notification',
           icon,
@@ -190,6 +277,7 @@ export class SystemController {
           activate: () => {
             if (tray._notification === n) n.activate();
           },
+          ...(actions ? {actions} : {}),
         };
         if (!this.show(preview)) return;
         // Preserve the native queue, timeout, sound and history. Only move the simple banner.

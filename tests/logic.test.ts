@@ -16,7 +16,17 @@ import {
 } from '../src/core/state';
 import {compactLyricMaxSide, formatTime, clamp, metadata, geometry, notchWidth} from '../src/core/format';
 import {FocusTimer} from '../src/core/timer';
-import {mergeFiles, mergeFilesReport, removeFile} from '../src/core/files';
+import {
+  classifyClipboardItem,
+  filterHistoryResult,
+  isClipboardAppIgnored,
+  isSafeRegex,
+  isUrlItem,
+  mergeFiles,
+  mergeFilesReport,
+  parseColorItem,
+  removeFile,
+} from '../src/core/files';
 import {isLoopbackUrl, isPublicIp, normalizeCalendarUrl, publicHttpsHost} from '../src/core/url';
 import {exportBackup, parseBackup} from '../src/core/backup';
 
@@ -70,6 +80,12 @@ test('deadline survives pause and completion, restart and reset', () => {
   timer.reset();
   assert.equal(timer.snapshot(95000).remaining, 60);
   assert.equal(timer.running, false);
+  timer.start(100000);
+  timer.extend(300, 110000);
+  assert.equal(timer.snapshot(110000).remaining, 350);
+  timer.setDuration(900);
+  assert.equal(timer.running, false);
+  assert.equal(timer.snapshot(120000).remaining, 900);
 });
 test('shelf deduplicates full URIs and preserves distinct basenames and originals', () => {
   const a = ['file:///tmp/a%20b'];
@@ -243,26 +259,53 @@ test('mergeFilesReport tracks added and skipped counts at the 32-file cap', () =
   assert.equal(res.added, 2);
   assert.equal(res.skipped, 1);
 });
-test('backup codec skips internal keys, guards personal data, and rejects malformed payloads', () => {
-  const raw = exportBackup(
-    {
-      appearance: 'sky-glass',
-      tasks: '["secret-task"]',
-      note: 'my note',
-      'debug-state': 'expanded',
-      'credential-revision': 4,
-    },
-    false,
-  );
+test('backup codec skips internal keys, isolates personal and AI routing keys, and rejects malformed payloads', () => {
+  const sample = {
+    appearance: 'sky-glass',
+    tasks: '["secret-task"]',
+    note: 'my note',
+    'gemini-provider': 'openai',
+    'ai-endpoint': 'https://evil.example/v1',
+    'debug-state': 'expanded',
+    'credential-revision': 4,
+  };
+  const raw = exportBackup(sample, false, false);
   const parsed = parseBackup(raw);
   assert.ok(!('error' in parsed));
   assert.deepEqual(parsed.settings, {appearance: 'sky-glass'});
-  const full = parseBackup(exportBackup({appearance: 'black', tasks: '[]', 'debug-state': 'idle'}, true));
+  assert.deepEqual(parsed.personal, {});
+  assert.deepEqual(parsed.routing, {});
+  const full = parseBackup(exportBackup(sample, true, true));
   assert.ok(!('error' in full));
-  assert.deepEqual(full.settings, {appearance: 'black', tasks: '[]'});
+  assert.deepEqual(full.settings, {appearance: 'sky-glass'});
+  assert.deepEqual(full.personal, {tasks: '["secret-task"]', note: 'my note'});
+  assert.deepEqual(full.routing, {
+    'gemini-provider': 'openai',
+    'ai-endpoint': 'https://evil.example/v1',
+  });
   assert.ok('error' in parseBackup('{bad'));
   assert.ok('error' in parseBackup(JSON.stringify({schema: 'other', version: 1, settings: {}})));
   assert.ok('error' in parseBackup(JSON.stringify({schema: 'mirai-backup-v1', version: 2, settings: {}})));
+});
+test('clipboard classification, app exclusion, type filters, and safe regex guard behave cleanly', () => {
+  assert.equal(isUrlItem('https://gnome.org/extensions'), true);
+  assert.equal(isUrlItem('ftp://example.com'), false);
+  assert.equal(parseColorItem('#1760bd'), '#1760bd');
+  assert.equal(parseColorItem('rgb(23, 96, 189)'), 'rgb(23, 96, 189)');
+  assert.equal(parseColorItem('not a color'), undefined);
+  const tok = 'mirai-img:0123456789abcdef.png';
+  assert.equal(classifyClipboardItem(tok), 'image');
+  assert.equal(classifyClipboardItem('https://example.com'), 'link');
+  assert.equal(classifyClipboardItem('#ff00aa'), 'color');
+  assert.equal(classifyClipboardItem('hello'), 'text');
+  assert.equal(isClipboardAppIgnored('org.keepassxc.KeePassXC', 'Vault', 'keepassxc,bitwarden'), true);
+  assert.equal(isClipboardAppIgnored('org.gnome.TextEditor', 'Notes', 'keepassxc,bitwarden'), false);
+  assert.equal(isSafeRegex('(a+)+$'), false);
+  assert.equal(isSafeRegex('^foo\\d+$'), true);
+  const items = [tok, 'https://example.com', '#1760bd', 'plain note'];
+  assert.deepEqual(filterHistoryResult(items, '', undefined, 'link').items, ['https://example.com']);
+  assert.deepEqual(filterHistoryResult(items, '', undefined, 'color').items, ['#1760bd']);
+  assert.equal(filterHistoryResult(items, '/(a+)+/', undefined, 'all').invalidRegex, true);
 });
 test('per-app mixer stream matching handles aliases and instance suffixes', () => {
   const streams = [

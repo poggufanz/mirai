@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {parseDate} from '../core/agenda';
-import {exportBackup, parseBackup} from '../core/backup';
+import {exportBackup, parseBackup, personalKeys} from '../core/backup';
 import {activities, allPages, pages, widgetIds, widgets} from '../core/pages';
 import {cities, methods, type Place} from '../core/prayer';
 import {aiEndpointUrl, Web} from '../core/web';
@@ -218,6 +218,14 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   includePersonalRow.add_suffix(includePersonalSwitch);
   includePersonalRow.activatable_widget = includePersonalSwitch;
   backup.add(includePersonalRow);
+  const includeRoutingRow = new Adw.ActionRow({
+    title: 'Include AI provider and endpoint',
+    subtitle: 'Include provider, model, and custom endpoint URL in exports',
+  });
+  const includeRoutingSwitch = new Gtk.Switch({valign: Gtk.Align.CENTER});
+  includeRoutingRow.add_suffix(includeRoutingSwitch);
+  includeRoutingRow.activatable_widget = includeRoutingSwitch;
+  backup.add(includeRoutingRow);
   const backupRow = new Adw.ActionRow({
     title: 'Backup file',
     subtitle: 'Save or restore a Mirai backup JSON file',
@@ -236,16 +244,24 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
       for (const key of schema.list_keys()) {
         entries[key] = settings.get_value(key).recursiveUnpack();
       }
-      const json = exportBackup(entries, includePersonalSwitch.active);
+      const json = exportBackup(entries, includePersonalSwitch.active, includeRoutingSwitch.active);
       file.replace_contents_bytes_async(
         new GLib.Bytes(new TextEncoder().encode(json)),
         null,
         false,
-        Gio.FileCreateFlags.REPLACE_DESTINATION,
+        Gio.FileCreateFlags.REPLACE_DESTINATION | Gio.FileCreateFlags.PRIVATE,
         null,
         (f, writeRes) => {
           try {
             f!.replace_contents_finish(writeRes);
+            const path = file.get_path();
+            if (path) {
+              try {
+                GLib.chmod(path, 0o600);
+              } catch {
+                /* ignore chmod error */
+              }
+            }
             backupRow.subtitle = 'Exported to ' + (file.get_basename() ?? 'backup file');
           } catch {
             backupRow.subtitle = 'Could not write backup file.';
@@ -272,21 +288,59 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
             backupRow.subtitle = parsed.error;
             return;
           }
-          const schema = settings.settings_schema;
-          const validKeys = new Set(schema.list_keys());
-          let applied = 0;
-          for (const [key, val] of Object.entries(parsed.settings)) {
-            if (!validKeys.has(key)) continue;
-            const sig = schema.get_key(key).get_value_type().dup_string();
-            try {
-              const variant = new GLib.Variant(sig, val);
-              settings.set_value(key, variant);
-              applied++;
-            } catch {
-              /* Skip mismatched values. */
+          const prefCount = Object.keys(parsed.settings).length;
+          const personalCount = Object.keys(parsed.personal).length;
+          const routingCount = Object.keys(parsed.routing).length;
+          const applyEntries = (entries: Record<string, unknown>, extraSkipped = 0) => {
+            const schema = settings.settings_schema;
+            const validKeys = new Set(schema.list_keys());
+            let applied = 0;
+            let skipped = extraSkipped;
+            for (const [key, val] of Object.entries(entries)) {
+              if (!validKeys.has(key)) {
+                skipped++;
+                continue;
+              }
+              const sig = schema.get_key(key).get_value_type().dup_string();
+              try {
+                const variant = new GLib.Variant(sig, val);
+                settings.set_value(key, variant);
+                applied++;
+              } catch {
+                skipped++;
+              }
             }
+            backupRow.subtitle =
+              'Imported ' +
+              applied +
+              (applied === 1 ? ' setting' : ' settings') +
+              (skipped ? ' (' + skipped + ' skipped)' : '');
+          };
+          const details = [prefCount + ' preference' + (prefCount === 1 ? '' : 's')];
+          if (personalCount) details.push(personalCount + ' personal data field' + (personalCount === 1 ? '' : 's'));
+          if (routingCount) details.push(routingCount + ' AI routing field' + (routingCount === 1 ? '' : 's'));
+          const confirm = new Adw.AlertDialog({
+            heading: 'Import Mirai backup?',
+            body:
+              'This file contains ' +
+              details.join(', ') +
+              '. ' +
+              (routingCount
+                ? 'AI provider and endpoint changes can redirect prompts to another server. '
+                : '') +
+              (personalCount ? 'Importing personal data replaces your current tasks, logs, and notes.' : ''),
+          });
+          confirm.add_response('cancel', 'Cancel');
+          confirm.add_response('prefs', 'Preferences only');
+          if (personalCount || routingCount) {
+            confirm.add_response('all', 'Import all');
+            confirm.set_response_appearance('all', Adw.ResponseAppearance.DESTRUCTIVE);
           }
-          backupRow.subtitle = 'Imported ' + applied + (applied === 1 ? ' setting' : ' settings');
+          confirm.connect('response', (_d, id) => {
+            if (id === 'prefs') applyEntries(parsed.settings, personalCount + routingCount);
+            else if (id === 'all') applyEntries({...parsed.settings, ...parsed.personal, ...parsed.routing});
+          });
+          confirm.present(window);
         } catch {
           backupRow.subtitle = 'Could not read backup file.';
         }
@@ -298,29 +352,34 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   backup.add(backupRow);
   const resetRow = new Adw.ActionRow({
     title: 'Reset to defaults',
-    subtitle: 'Restore every Mirai preference to its default value',
+    subtitle: 'Restore preferences while optionally keeping your tasks, logs, and notes',
   });
   const resetBtn = control('Reset', () => {
     const dialog = new Adw.AlertDialog({
       heading: 'Reset Mirai settings?',
-      body: 'This restores all preferences to their default values. Keyring credentials remain untouched.',
+      body: 'Choose whether to keep your tasks, daily logs, and quick notes, or erase everything. Keyring credentials remain untouched.',
     });
     dialog.add_response('cancel', 'Cancel');
-    dialog.add_response('reset', 'Reset');
-    dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
+    dialog.add_response('prefs', 'Preferences only');
+    dialog.add_response('all', 'Reset everything');
+    dialog.set_response_appearance('all', Adw.ResponseAppearance.DESTRUCTIVE);
     dialog.connect('response', (_d, id) => {
-      if (id !== 'reset') return;
+      if (id !== 'prefs' && id !== 'all') return;
       for (const key of settings.settings_schema.list_keys()) {
         if (key === 'debug-state' || key === 'credential-revision') continue;
+        if (id === 'prefs' && personalKeys.has(key)) continue;
         settings.reset(key);
       }
-      resetRow.subtitle = 'Settings restored to defaults.';
+      resetRow.subtitle =
+        id === 'prefs'
+          ? 'Preferences restored (personal data kept).'
+          : 'All settings and personal data restored to defaults.';
     });
     dialog.present(window);
   });
   resetRow.add_suffix(resetBtn);
   backup.add(resetRow);
-  const hud = group(main, 'System indicators', 'Critical and actionable notifications stay in GNOME.');
+  const hud = group(main, 'System indicators', 'Critical notifications stay in GNOME.');
   toggle(hud, 'enable-hud', 'Show live system updates');
   const hudRows: Gtk.Widget[] = [];
   for (const [id, label] of [
@@ -329,15 +388,33 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ['keyboard-backlight', 'Keyboard backlight'],
     ['microphone', 'Microphone mute'],
     ['battery', 'Power and charging'],
+    ['bluetooth', 'Bluetooth connections'],
     ['keyboard', 'Caps Lock and input language'],
     ['banners', 'Simple notification banners'],
   ])
     hudRows.push(toggle(hud, 'notify-' + id, label));
+  const interactiveBanners = toggle(
+    hud,
+    'notify-interactive',
+    'Interactive notification actions',
+    'Show up to two action buttons inside the notch for non-critical notifications',
+  );
+  hudRows.push(interactiveBanners);
   hudRows.push(spin(hud, 'hud-duration', 'Indicator duration (ms)', 600, 8000, 100));
   const mutedApps = new Adw.EntryRow({title: 'Ignore apps (comma-separated)'});
   bind('muted-apps', mutedApps, 'text', hud);
   hudRows.push(mutedApps);
   couple('enable-hud', hudRows);
+  const syncBannerChildren = () => {
+    const on = settings.get_boolean('enable-hud') && settings.get_boolean('notify-banners');
+    interactiveBanners.sensitive = on;
+    mutedApps.sensitive = on;
+  };
+  syncBannerChildren();
+  const bannerCoupleId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'enable-hud' || changed === 'notify-banners') syncBannerChildren();
+  });
+  unbind.push(() => settings.disconnect(bannerCoupleId));
   const releases = group(
     main,
     'Mirai ' + installedVersion,
@@ -386,7 +463,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   const modules = group(
     navigation,
     'Activities',
-    'Switch off an activity to stop its background work. Tab positions stay fixed.',
+    'Switch off an activity to stop its background work. Turning off File shelf immediately clears staged shelf items for privacy. Tab positions stay fixed.',
   );
   for (const {module, name} of Object.values(activities)) toggle(modules, 'enable-' + module, name);
   const media = group(navigation, 'Media and shelf');
@@ -439,7 +516,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     media,
     'enable-clipboard',
     'Clipboard history',
-    'Saves copied text and images locally so history and pins survive restarts. Turn off to clear stored data.',
+    'Saves copied text and images locally so history and pins survive restarts. Turning this off stops capture and immediately clears stored items for privacy.',
   );
   const clipboardPaste = toggle(
     media,
@@ -447,6 +524,8 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Auto-paste selected history',
     'Press Ctrl+V automatically after selecting a clipboard item with Enter',
   );
+  const clipboardIgnored = new Adw.EntryRow({title: 'Excluded apps (comma-separated)'});
+  bind('clipboard-ignored-apps', clipboardIgnored, 'text', media);
   const historySize = spin(media, 'history-size', 'Recent items', 5, 100, 5);
   couple('enable-media', [mediaArt, appVolume, visualizer, lyricsToggle]);
   couple('enable-lyrics', [compactLyrics, splitLyrics]);
@@ -460,23 +539,29 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   });
   unbind.push(() => settings.disconnect(compactLyricsModeId));
   couple('enable-shelf', [autoRemove, clipboardToggle, historySize]);
-  const syncClipboardPaste = () => {
-    clipboardPaste.sensitive =
-      settings.get_boolean('enable-shelf') && settings.get_boolean('enable-clipboard');
+  const syncClipboardChildren = () => {
+    const on = settings.get_boolean('enable-shelf') && settings.get_boolean('enable-clipboard');
+    clipboardPaste.sensitive = on;
+    clipboardIgnored.sensitive = on;
+    historySize.sensitive = on;
   };
-  syncClipboardPaste();
+  syncClipboardChildren();
   const clipboardPasteId = settings.connect('changed', (_s, changed) => {
-    if (changed === 'enable-shelf' || changed === 'enable-clipboard') syncClipboardPaste();
+    if (changed === 'enable-shelf' || changed === 'enable-clipboard') syncClipboardChildren();
   });
   unbind.push(() => settings.disconnect(clipboardPasteId));
 
   const daily = page('Daily', 'alarm-symbolic');
   const focus = group(daily, 'Pomodoro', 'Changing a duration or round length resets the current round.');
+  const focusGoalText = new Adw.EntryRow({title: 'Current session goal (optional)'});
+  bind('focus-goal-text', focusGoalText, 'text', focus);
   couple('enable-timer', [
     spin(focus, 'focus-minutes', 'Focus (min)', 1, 120),
     spin(focus, 'break-minutes', 'Short break (min)', 1, 60),
     spin(focus, 'long-break-minutes', 'Long break (min)', 1, 90),
     spin(focus, 'round-length', 'Sessions per round', 1, 12),
+    spin(focus, 'focus-goal', 'Daily session goal', 1, 24),
+    focusGoalText,
     toggle(focus, 'auto-start-break', 'Start breaks automatically'),
     toggle(focus, 'auto-start-focus', 'Start the next focus session automatically'),
     toggle(
@@ -493,25 +578,67 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     ),
   ]);
   const water = group(daily, 'Water');
-  couple('enable-water', [
-    spin(water, 'water-goal', 'Daily goal (ml)', 250, 6000, 50),
-    spin(water, 'glass-size', 'One drink (ml)', 50, 1000, 50),
-    toggle(water, 'water-reminders', 'Water reminders'),
-    spin(water, 'water-interval', 'Reminder interval (min)', 10, 240, 5),
-  ]);
+  const waterGoal = spin(water, 'water-goal', 'Daily goal (ml)', 250, 6000, 50);
+  const glassSize = spin(water, 'glass-size', 'One drink (ml)', 50, 1000, 50);
+  const waterRemind = toggle(water, 'water-reminders', 'Water reminders');
+  const waterInterval = spin(water, 'water-interval', 'Reminder interval (min)', 10, 240, 5);
+  couple('enable-water', [waterGoal, glassSize, waterRemind]);
+  const syncWaterInterval = () => {
+    waterInterval.sensitive = settings.get_boolean('enable-water') && settings.get_boolean('water-reminders');
+  };
+  syncWaterInterval();
+  const waterIntervalId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'enable-water' || changed === 'water-reminders') syncWaterInterval();
+  });
+  unbind.push(() => settings.disconnect(waterIntervalId));
   const calendar = group(daily, 'Tasks');
-  couple('enable-tasks', [
-    toggle(calendar, 'task-reminders', 'Remind me at the start and end of tasks'),
-    toggle(calendar, 'manual-order', 'Manual task order'),
-    toggle(calendar, 'hide-all-day', 'Hide all-day events', 'Show only timed meetings and events in Tasks and Today'),
-    toggle(calendar, 'enable-calendar', 'Read iCal calendars', 'Add one or more HTTPS or webcal iCal feeds under Services.'),
-    spin(calendar, 'calendar-lead', 'Before events (min)', 0, 120, 5),
-  ]);
+  const taskReminders = toggle(calendar, 'task-reminders', 'Remind me at the start and end of tasks');
+  const manualOrder = toggle(calendar, 'manual-order', 'Manual task order');
+  const enableIcal = toggle(
+    calendar,
+    'enable-calendar',
+    'Read iCal calendars',
+    'Add one or more HTTPS or webcal iCal feeds under Services.',
+  );
+  const enableNativeCal = toggle(
+    calendar,
+    'enable-native-calendar',
+    'GNOME Online Accounts calendars',
+    'Read local and synced calendars from GNOME Calendar and Evolution Data Server.',
+  );
+  const hideAllDay = toggle(
+    calendar,
+    'hide-all-day',
+    'Hide all-day events',
+    'Show only timed meetings and events in Tasks and Today',
+  );
+  const meetingChip = toggle(
+    calendar,
+    'enable-meeting-chip',
+    'Active meeting chip',
+    'Show upcoming meeting countdown and join button in the collapsed notch',
+  );
+  const calLead = spin(calendar, 'calendar-lead', 'Before events (min)', 0, 120, 5);
+  couple('enable-tasks', [taskReminders, manualOrder, enableIcal, enableNativeCal]);
+  const syncCalChildren = () => {
+    const on =
+      settings.get_boolean('enable-tasks') &&
+      (settings.get_boolean('enable-calendar') || settings.get_boolean('enable-native-calendar'));
+    hideAllDay.sensitive = on;
+    meetingChip.sensitive = on;
+    calLead.sensitive = on;
+  };
+  syncCalChildren();
+  const calChildId = settings.connect('changed', (_s, changed) => {
+    if (['enable-tasks', 'enable-calendar', 'enable-native-calendar'].includes(changed)) syncCalChildren();
+  });
+  unbind.push(() => settings.disconnect(calChildId));
   const pair = group(
     daily,
     'Widgets',
-    'Select two different widgets. World clocks use IANA time zone names.',
+    'Select two different widgets. Tasks, Weather, Battery, World clocks, Moon, and Countdown avoid duplicating the top Hub cards.',
   );
+  const widgetControls: Gtk.Widget[] = [];
   const choose = (key: string, other: string, title: string) => {
     const selector = select(
       pair,
@@ -520,6 +647,7 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
       widgetIds,
       widgetIds.map((id) => widgets[id]),
     );
+    widgetControls.push(selector);
     let previous = settings.get_string(key);
     selector.connect('notify::selected', () => {
       const current = widgetIds[selector.selected];
@@ -530,16 +658,23 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   };
   choose('widget-left', 'widget-right', 'Left card');
   choose('widget-right', 'widget-left', 'Right card');
-  validatedText(pair, 'world-zone-one', 'First time zone', (v) =>
-    validZone(v) ? null : 'Invalid IANA time zone',
+  widgetControls.push(
+    validatedText(pair, 'world-zone-one', 'First time zone', (v) =>
+      validZone(v) ? null : 'Invalid IANA time zone',
+    ),
+    validatedText(pair, 'world-zone-two', 'Second time zone', (v) =>
+      validZone(v) ? null : 'Invalid IANA time zone',
+    ),
   );
-  validatedText(pair, 'world-zone-two', 'Second time zone', (v) =>
-    validZone(v) ? null : 'Invalid IANA time zone',
+  const countdownName = new Adw.EntryRow({title: 'Countdown name'});
+  bind('countdown-name', countdownName, 'text', pair);
+  widgetControls.push(
+    countdownName,
+    validatedText(pair, 'countdown-date', 'Date (YYYY-MM-DD, blank for New Year)', (v) =>
+      !v || parseDate(v) ? null : 'Use YYYY-MM-DD',
+    ),
   );
-  text(pair, 'countdown-name', 'Countdown name');
-  validatedText(pair, 'countdown-date', 'Date (YYYY-MM-DD, blank for New Year)', (v) =>
-    !v || parseDate(v) ? null : 'Use YYYY-MM-DD',
-  );
+  couple('enable-widgets', widgetControls);
 
   const place = page('Location', 'find-location-symbolic');
   const city = group(
@@ -580,19 +715,26 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Prayer times',
     'Automatic selection uses the city’s time zone. Check times against your local mosque.',
   );
-  couple('enable-prayer', [
-    select(
-      times,
-      'prayer-method',
-      'Calculation method',
-      methods,
-      methods.map((name) => (name === 'auto' ? 'Automatic' : name.replace(/([a-z])([A-Z])/g, '$1 $2'))),
-    ),
-    toggle(times, 'hanafi', 'Hanafi Asr'),
-    toggle(times, 'prayer-reminders', 'Prayer reminders'),
-    spin(times, 'prayer-lead', 'Advance reminder (min)', 0, 60),
-    toggle(times, 'prayer-pause', 'Pause music at prayer time'),
-  ]);
+  const prayerMethod = select(
+    times,
+    'prayer-method',
+    'Calculation method',
+    methods,
+    methods.map((name) => (name === 'auto' ? 'Automatic' : name.replace(/([a-z])([A-Z])/g, '$1 $2'))),
+  );
+  const hanafi = toggle(times, 'hanafi', 'Hanafi Asr');
+  const prayerRemind = toggle(times, 'prayer-reminders', 'Prayer reminders');
+  const prayerLead = spin(times, 'prayer-lead', 'Advance reminder (min)', 0, 60);
+  const prayerPause = toggle(times, 'prayer-pause', 'Pause music at prayer time');
+  couple('enable-prayer', [prayerMethod, hanafi, prayerRemind, prayerPause]);
+  const syncPrayerLead = () => {
+    prayerLead.sensitive = settings.get_boolean('enable-prayer') && settings.get_boolean('prayer-reminders');
+  };
+  syncPrayerLead();
+  const prayerLeadId = settings.connect('changed', (_s, changed) => {
+    if (changed === 'enable-prayer' || changed === 'prayer-reminders') syncPrayerLead();
+  });
+  unbind.push(() => settings.disconnect(prayerLeadId));
   const weather = group(place, 'Weather');
   toggle(
     weather,
@@ -784,7 +926,9 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
   syncAiFields();
   const aiProviderId = settings.connect('changed::gemini-provider', syncAiFields);
   unbind.push(() => settings.disconnect(aiProviderId));
-  text(ai, 'translate-to', 'Translate into');
+  const translateTo = new Adw.EntryRow({title: 'Translate into'});
+  bind('translate-to', translateTo, 'text', ai);
+  couple('enable-ask', [ai]);
   services.add(ai);
   services.add(linkAccount('calendar', settings, web));
   window.connect('close-request', () => {

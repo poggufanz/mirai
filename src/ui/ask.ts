@@ -9,9 +9,11 @@ import {
   conversion,
   convert,
   convertUnit,
+  decodeCalcHistory,
   decodeHistory,
   decodePresets,
   defaultPresets,
+  encodeCalcHistory,
   encodeHistory,
   isLiveExpression,
   openaiChunk,
@@ -22,6 +24,8 @@ import {
   splitCodeBlocks,
   translated,
   UndoBuffer,
+  type AiPreset,
+  type CalcEntry,
   type ChatTurn,
   type Conversion,
   type Rates,
@@ -36,6 +40,10 @@ const format = (n: number) => n.toLocaleString(undefined, {maximumSignificantDig
 
 function historyPath() {
   return GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai', 'chat-history.json']);
+}
+
+function calcHistoryPath() {
+  return GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai', 'calc-history.json']);
 }
 
 function horizontalScroll(child: St.BoxLayout) {
@@ -96,12 +104,18 @@ export class Ask {
   private setupButton;
   private retryButton;
   private refreshRatesButton;
+  private undoClearButton;
+  private calcHistoryButton;
+  private calcHistoryBox = stack('mirai-card mirai-detail');
+  private calcHistoryOpen = false;
   private copy = iconButton('Copy answer', 'edit-copy-symbolic', () => {
     copy(this.answer.text);
     this.status.text = 'Copied to clipboard';
   });
   private translate = false;
   private turns: ChatTurn[] = [];
+  private undoTurns?: ChatTurn[];
+  private prevPresets?: AiPreset[];
   private undo = new UndoBuffer();
   private restoring = false;
   private busy = false;
@@ -112,10 +126,12 @@ export class Ask {
   private lastRatesAttempt = 0;
   private ratesPending = false;
   private lastAnswer?: number;
-  private calcHistory: string[] = [];
+  private calcHistory: CalcEntry[] = [];
   private loadGen = 0;
+  private calcLoadGen = 0;
   private lastStreamText = '';
   private lastStreamStatus = '';
+  private lastRichSig = '';
   private alternate?: {
     input: string;
     answer: string;
@@ -148,6 +164,41 @@ export class Ask {
       'mirai-chip',
     );
     this.refreshRatesButton.visible = false;
+    this.undoClearButton = action(
+      'Undo',
+      () => {
+        if (!this.undoTurns) return;
+        this.life.cancel('undo-clear');
+        this.turns = this.undoTurns;
+        this.undoTurns = undefined;
+        this.undoClearButton.visible = false;
+        this.turnCursor = Math.floor(this.turns.length / 2) - 1;
+        this.saveHistory();
+        const lastUser = [...this.turns].reverse().find((t) => t.role === 'user')?.parts[0]?.text ?? '';
+        const lastModel = [...this.turns].reverse().find((t) => t.role === 'model');
+        if (lastUser) {
+          this.prompt = lastUser;
+          this.previous.text = lastUser.length > 120 ? lastUser.slice(0, 120) + '…' : lastUser;
+          this.previous.visible = !this.translate;
+        }
+        this.syncTurnNav();
+        this.result(lastModel?.parts[0]?.text ?? '', (lastModel?.provider ?? this.providerLabel) + '  ·  Chat restored');
+      },
+      'mirai-chip',
+    );
+    this.undoClearButton.visible = false;
+    this.calcHistoryButton = action(
+      'History',
+      () => {
+        this.calcHistoryOpen = !this.calcHistoryOpen;
+        this.calcHistoryBox.visible = !this.translate && this.calcHistoryOpen && this.calcHistory.length > 0;
+        if (this.calcHistoryBox.visible) this.buildCalcHistory();
+        if (this.actor.mapped) this.resize();
+      },
+      'mirai-preset',
+    );
+    this.calcHistoryButton.visible = false;
+    this.calcHistoryBox.visible = false;
     this.langPicker = action(
       this.language + ' ▾',
       () => {
@@ -173,9 +224,10 @@ export class Ask {
     this.turnNav.add_child(this.turnLabel);
     this.turnNav.add_child(iconButton('Next turn', 'go-next-symbolic', () => this.stepTurn(1), 'mirai-small'));
     this.turnNav.visible = false;
-    this.actor.add_child(row(this.switchMode.actor, space(), this.turnNav, this.clear));
+    this.actor.add_child(row(this.switchMode.actor, space(), this.calcHistoryButton, this.turnNav, this.clear));
     this.actor.add_child(this.presetScroll);
     this.actor.add_child(this.presetEditor);
+    this.actor.add_child(this.calcHistoryBox);
     this.input.add_style_class_name('mirai-prompt');
     this.input.clutter_text.set_single_line_mode(false);
     this.input.clutter_text.set_line_wrap(true);
@@ -195,7 +247,16 @@ export class Ask {
     this.actor.add_child(this.output);
     this.actor.add_child(this.sideBySide);
     this.actor.add_child(
-      row(this.status, space(), this.refreshRatesButton, this.setupButton, this.retryButton, this.copy, this.submit),
+      row(
+        this.status,
+        space(),
+        this.undoClearButton,
+        this.refreshRatesButton,
+        this.setupButton,
+        this.retryButton,
+        this.copy,
+        this.submit,
+      ),
     );
     this.status.x_expand = true;
     this.life.signal(
@@ -203,7 +264,14 @@ export class Ask {
       settings.connect('changed::translate-to', () => {
         this.langPicker.label = this.language + ' ▾';
         this.buildLangBar();
-        if (this.translate) this.languages.text = 'Detect language   →   ' + this.language;
+        if (this.translate) {
+          const source = this.languages.text.split('→')[0]?.trim() || 'Detect language';
+          this.languages.text = source + '   →   ' + this.language;
+        }
+        if (this.alternate) {
+          const altSource = this.alternate.languages.split('→')[0]?.trim() || 'Detect language';
+          this.alternate.languages = altSource + '   →   ' + this.language;
+        }
       }),
     );
     this.life.signal(
@@ -215,6 +283,7 @@ export class Ask {
     );
     this.mode(false);
     this.loadHistory();
+    this.loadCalcHistory();
   }
 
   private get provider() {
@@ -244,12 +313,16 @@ export class Ask {
     if (count < 2) return;
     this.turnCursor = (this.turnCursor + delta + count) % count;
     const user = this.turns[this.turnCursor * 2]?.parts[0]?.text ?? '';
-    const reply = this.turns[this.turnCursor * 2 + 1]?.parts[0]?.text ?? '';
+    const modelTurn = this.turns[this.turnCursor * 2 + 1];
+    const reply = modelTurn?.parts[0]?.text ?? '';
     this.prompt = user;
     this.previous.text = user.length > 120 ? user.slice(0, 120) + '…' : user;
     this.previous.visible = !!user;
     this.syncTurnNav();
-    this.result(reply, this.providerLabel + '  ·  Turn ' + (this.turnCursor + 1) + ' of ' + count);
+    this.result(
+      reply,
+      (modelTurn?.provider ?? this.providerLabel) + '  ·  Turn ' + (this.turnCursor + 1) + ' of ' + count,
+    );
   }
 
   private buildLangBar() {
@@ -306,21 +379,113 @@ export class Ask {
       );
       this.presetEditor.add_child(row(nameField, promptField, saveBtn));
     }
-    this.presetEditor.add_child(
+    const footer = row(
+      action(
+        'Reset defaults',
+        () => {
+          this.prevPresets = list;
+          this.settings.set_string('ai-presets', JSON.stringify(defaultPresets));
+        },
+        'mirai-chip',
+      ),
+    );
+    if (this.prevPresets) {
+      const saved = this.prevPresets;
+      footer.add_child(
+        action(
+          'Undo reset',
+          () => {
+            this.prevPresets = undefined;
+            this.settings.set_string('ai-presets', JSON.stringify(saved));
+          },
+          'mirai-chip',
+        ),
+      );
+    }
+    footer.add_child(space());
+    footer.add_child(
+      action(
+        'Done',
+        () => {
+          this.presetOpen = false;
+          this.presetEditor.visible = false;
+          this.prevPresets = undefined;
+          if (this.actor.mapped) this.resize();
+        },
+        'mirai-chip',
+      ),
+    );
+    this.presetEditor.add_child(footer);
+  }
+
+  private buildCalcHistory() {
+    this.calcHistoryBox.destroy_all_children();
+    if (!this.calcHistory.length) {
+      this.calcHistoryBox.visible = false;
+      return;
+    }
+    this.calcHistoryBox.add_child(
       row(
-        action('Reset defaults', () => this.settings.set_string('ai-presets', JSON.stringify(defaultPresets)), 'mirai-chip'),
+        label('Recent calculations', 'mirai-caption'),
         space(),
         action(
-          'Done',
+          'Clear',
           () => {
-            this.presetOpen = false;
-            this.presetEditor.visible = false;
+            this.calcHistory = [];
+            this.calcHistoryOpen = false;
+            this.calcHistoryBox.visible = false;
+            this.calcHistoryButton.visible = false;
+            this.saveCalcHistory();
             if (this.actor.mapped) this.resize();
           },
           'mirai-chip',
         ),
       ),
     );
+    for (const item of this.calcHistory.slice(0, 6)) {
+      const exprLabel = label(item.expr + '  =  ' + item.answer, 'mirai-caption');
+      exprLabel.x_expand = true;
+      this.calcHistoryBox.add_child(
+        row(
+          exprLabel,
+          action(
+            'Use',
+            () => {
+              this.setText(item.answer);
+              this.changed();
+              if (this.actor.mapped) this.focus();
+            },
+            'mirai-preset',
+          ),
+          iconButton(
+            'Copy result',
+            'edit-copy-symbolic',
+            () => {
+              copy(item.answer);
+              this.status.text = 'Copied ' + item.answer;
+            },
+            'mirai-small',
+          ),
+        ),
+      );
+    }
+  }
+
+  private loadCalcHistory() {
+    const gen = ++this.calcLoadGen;
+    void readFileText(calcHistoryPath()).then((raw) => {
+      if (!raw || gen !== this.calcLoadGen || this.life.closed) return;
+      const loaded = decodeCalcHistory(raw);
+      if (!loaded.length) return;
+      this.calcHistory = loaded;
+      this.calcHistoryButton.visible = !this.translate;
+    });
+  }
+
+  private saveCalcHistory() {
+    this.calcLoadGen++;
+    if (!this.calcHistory.length) void deleteFile(calcHistoryPath());
+    else void writeFileText(calcHistoryPath(), encodeCalcHistory(this.calcHistory));
   }
 
   private buildPresets() {
@@ -364,14 +529,16 @@ export class Ask {
       this.turnCursor = Math.floor(loaded.length / 2) - 1;
       if (!this.translate && !this.copy.visible) {
         const lastUser = [...this.turns].reverse().find((t) => t.role === 'user')?.parts[0]?.text ?? '';
-        const lastReply = [...this.turns].reverse().find((t) => t.role === 'model')?.parts[0]?.text ?? '';
+        const lastModel = [...this.turns].reverse().find((t) => t.role === 'model');
+        const lastReply = lastModel?.parts[0]?.text ?? '';
         if (lastUser) {
           this.prompt = lastUser;
           this.previous.text = lastUser.length > 120 ? lastUser.slice(0, 120) + '…' : lastUser;
           this.previous.visible = true;
         }
         this.syncTurnNav();
-        if (lastReply) this.result(lastReply, this.providerLabel + '  ·  Restored history');
+        if (lastReply)
+          this.result(lastReply, (lastModel?.provider ?? this.providerLabel) + '  ·  Restored history');
       }
     });
   }
@@ -415,9 +582,12 @@ export class Ask {
     this.clear.label = this.clear.accessible_name = translate ? 'Clear' : 'New chat';
     this.presetScroll.visible = !translate;
     this.presetEditor.visible = !translate && this.presetOpen;
+    this.calcHistoryButton.visible = !translate && this.calcHistory.length > 0;
+    this.calcHistoryBox.visible = !translate && this.calcHistoryOpen && this.calcHistory.length > 0;
     this.langRow.visible = translate;
     this.langScroll.visible = translate && this.langOpen;
-    this.languages.text = restore?.languages || 'Detect language   →   ' + this.language;
+    const restoredSource = restore?.languages?.split('→')[0]?.trim() || 'Detect language';
+    this.languages.text = restoredSource + '   →   ' + this.language;
     this.langPicker.label = this.language + ' ▾';
     this.input.accessible_name = this.input.hint_text = translate
       ? 'Text to translate'
@@ -457,14 +627,29 @@ export class Ask {
   }
 
   private renderRichAnswer(value: string) {
-    const segments = !this.translate && value.includes('```') ? splitCodeBlocks(value) : [];
-    const hasCode = segments.some((s) => s.code);
-    if (!hasCode) {
+    // During active streaming, keep O(1) plain text updates to avoid quadratic widget churn.
+    if (this.busy || this.translate || !value.includes('```')) {
+      if (this.lastRichSig) {
+        this.lastRichSig = '';
+        this.answerBlocks.destroy_all_children();
+      }
       this.answer.visible = true;
       this.answerBlocks.visible = false;
-      this.answerBlocks.destroy_all_children();
       return;
     }
+    const segments = splitCodeBlocks(value);
+    const hasCode = segments.some((s) => s.code);
+    if (!hasCode) {
+      if (this.lastRichSig) {
+        this.lastRichSig = '';
+        this.answerBlocks.destroy_all_children();
+      }
+      this.answer.visible = true;
+      this.answerBlocks.visible = false;
+      return;
+    }
+    if (this.lastRichSig === value) return;
+    this.lastRichSig = value;
     this.answer.visible = false;
     this.answerBlocks.visible = true;
     this.answerBlocks.destroy_all_children();
@@ -524,7 +709,7 @@ export class Ask {
       this.result('', this.hint);
       resized = true;
     }
-    if (!this.busy && !this.translate && isLiveExpression(value)) {
+    if (!this.busy && !this.translate && isLiveExpression(value, this.lastAnswer)) {
       this.life.after('quick', 140, () => this.quick(value.trim()));
     }
     if (!resized && this.actor.mapped) this.resize();
@@ -544,7 +729,7 @@ export class Ask {
       this.currency(request);
       return true;
     }
-    if (!value.endsWith('=') && !isLiveExpression(value)) return false;
+    if (!value.endsWith('=') && !isLiveExpression(value, this.lastAnswer)) return false;
     const number = calculate(value, this.lastAnswer);
     this.automatic = true;
     if (number !== undefined) this.lastAnswer = number;
@@ -646,8 +831,14 @@ export class Ask {
     if (!this.translate && this.quick(text)) {
       if (this.copy.visible && this.answer.text) {
         copy(this.answer.text);
-        this.calcHistory.unshift(text.replace(/=$/, '').trim() + ' = ' + this.answer.text);
-        this.calcHistory.length = Math.min(10, this.calcHistory.length);
+        const expr = text.replace(/=$/, '').trim();
+        this.calcHistory = [
+          {expr, answer: this.answer.text, time: Date.now()},
+          ...this.calcHistory.filter((c) => c.expr !== expr || c.answer !== this.answer.text),
+        ].slice(0, 20);
+        this.calcHistoryButton.visible = true;
+        if (this.calcHistoryBox.visible) this.buildCalcHistory();
+        this.saveCalcHistory();
         this.status.text = 'Copied to clipboard';
       }
       return;
@@ -715,7 +906,10 @@ export class Ask {
           const part = translated(value);
           this.result(part.result, 'Translated by ' + labelName);
         } else {
-          this.turns.push({role: 'user', parts: [{text}]}, {role: 'model', parts: [{text: value}]});
+          this.turns.push(
+            {role: 'user', parts: [{text}]},
+            {role: 'model', parts: [{text: value}], provider: labelName},
+          );
           this.turns = this.turns.slice(-20);
           this.turnCursor = Math.floor(this.turns.length / 2) - 1;
           this.saveHistory();
@@ -795,11 +989,26 @@ export class Ask {
     this.langScroll.visible = false;
     this.presetOpen = false;
     this.presetEditor.visible = false;
+    this.calcHistoryOpen = false;
+    this.calcHistoryBox.visible = false;
     if (all) {
       if (this.translate) this.mode(false);
       this.alternate = undefined;
+      this.undoTurns = undefined;
+      this.undoClearButton.visible = false;
+      this.life.cancel('undo-clear');
     }
+    let clearedWithUndo = false;
     if (!this.translate) {
+      if (!all && this.turns.length > 0) {
+        this.undoTurns = [...this.turns];
+        this.undoClearButton.visible = true;
+        clearedWithUndo = true;
+        this.life.after('undo-clear', 6000, () => {
+          this.undoTurns = undefined;
+          this.undoClearButton.visible = false;
+        });
+      }
       this.turns = [];
       this.turnCursor = -1;
       this.saveHistory();
@@ -811,7 +1020,7 @@ export class Ask {
     this.setText('');
     this.languages.text = 'Detect language   →   ' + this.language;
     this.undo = new UndoBuffer();
-    this.result('', this.hint);
+    this.result('', clearedWithUndo ? 'Chat cleared' : this.hint);
   }
 
   destroy() {

@@ -40,6 +40,9 @@ export function daysBetween(now: Date, target: Date) {
 
 export const colors = ['#9bbaff', '#89e2c6', '#ffbd91', '#d2abff', '#ffa3bb'];
 
+export type TaskRepeat = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
+export const taskRepeats: readonly TaskRepeat[] = ['none', 'daily', 'weekdays', 'weekly', 'monthly'];
+
 export type Task = {
   id: string;
   date: string;
@@ -49,7 +52,31 @@ export type Task = {
   color: number;
   done: boolean;
   snooze?: number;
+  repeat?: TaskRepeat;
 };
+
+export function nextRecurrenceDate(dateStr: string, repeat?: TaskRepeat): string | undefined {
+  if (!repeat || repeat === 'none') return undefined;
+  const parsed = parseDate(dateStr);
+  if (!parsed) return undefined;
+  if (repeat === 'daily') return day(shift(parsed, 1));
+  if (repeat === 'weekly') return day(shift(parsed, 7));
+  if (repeat === 'weekdays') {
+    let next = shift(parsed, 1);
+    while (next.getDay() === 0 || next.getDay() === 6) next = shift(next, 1);
+    return day(next);
+  }
+  const targetYear = parsed.getFullYear() + (parsed.getMonth() === 11 ? 1 : 0);
+  const targetMonth = (parsed.getMonth() + 1) % 12;
+  const maxDay = new Date(targetYear, targetMonth + 1, 0).getDate();
+  return day(new Date(targetYear, targetMonth, Math.min(parsed.getDate(), maxDay), 12));
+}
+
+export function overdueTasks(tasks: Task[], todayKey: string): Task[] {
+  return tasks
+    .filter((t) => !t.done && t.date < todayKey)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.start || '24:00').localeCompare(b.start || '24:00'));
+}
 
 export type CalendarEvent = {
   title: string;
@@ -134,6 +161,7 @@ export function decodeTasks(value: string): Task[] {
         Number.isInteger(item.color) &&
         colors[item.color] &&
         (item.snooze === undefined || Number.isFinite(item.snooze)) &&
+        (item.repeat === undefined || taskRepeats.includes(item.repeat)) &&
         !taskError(item),
     );
   } catch {
@@ -226,6 +254,34 @@ export function decodeNotes(raw: string): QuickNote[] {
   } catch {
     return [];
   }
+}
+
+export type NoteLine = {
+  kind: 'heading' | 'check' | 'bullet' | 'text';
+  text: string;
+  checked?: boolean;
+  lineIndex: number;
+};
+
+export function parseNoteLines(raw: string): NoteLine[] {
+  return raw.split('\n').map((line, lineIndex) => {
+    const check = /^\s*[-*]\s+\[([ xX])\]\s*(.*)$/.exec(line);
+    if (check) return {kind: 'check', checked: check[1].toLowerCase() === 'x', text: check[2], lineIndex};
+    const heading = /^\s*#{1,3}\s+(.+)$/.exec(line);
+    if (heading) return {kind: 'heading', text: heading[1].trim(), lineIndex};
+    const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+    if (bullet) return {kind: 'bullet', text: bullet[1], lineIndex};
+    return {kind: 'text', text: line, lineIndex};
+  });
+}
+
+export function toggleChecklistLine(raw: string, lineIndex: number): string {
+  const lines = raw.split('\n');
+  if (lineIndex < 0 || lineIndex >= lines.length) return raw;
+  const line = lines[lineIndex];
+  if (/^\s*[-*]\s+\[ \]/.test(line)) lines[lineIndex] = line.replace(/\[ \]/, '[x]');
+  else if (/^\s*[-*]\s+\[[xX]\]/.test(line)) lines[lineIndex] = line.replace(/\[[xX]\]/, '[ ]');
+  return lines.join('\n');
 }
 
 export function filterNotes(notes: QuickNote[], query: string): {index: number; note: QuickNote}[] {

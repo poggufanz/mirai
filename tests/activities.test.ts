@@ -14,13 +14,17 @@ import {
   filterNotes,
   indexEventsByDay,
   moon,
+  nextRecurrenceDate,
   onDay,
+  overdueTasks,
   parseDate,
+  parseNoteLines,
   reminders,
   reorder,
   shift,
   sortedTasks,
   taskError,
+  toggleChecklistLine,
   updateLog,
   weeklyMinutes,
   withTime,
@@ -33,9 +37,11 @@ import {
   conversion,
   convert,
   convertUnit,
+  decodeCalcHistory,
   decodeHistory,
   decodePresets,
   defaultPresets,
+  encodeCalcHistory,
   encodeHistory,
   isLiveExpression,
   openaiChunk,
@@ -114,6 +120,23 @@ test('bad settings and malformed tasks do not suppress valid tasks', () => {
   assert.deepEqual(sortedTasks(items, date, true), items);
   assert.deepEqual(reorder(items, 0, 2), [later, task, anytime]);
   assert.deepEqual(reorder(items, 0, -1), items);
+  assert.equal(nextRecurrenceDate('2026-12-18', 'weekdays'), '2026-12-21');
+  assert.equal(nextRecurrenceDate('2026-01-31', 'monthly'), '2026-02-28');
+  assert.equal(nextRecurrenceDate('2026-12-16', 'daily'), '2026-12-17');
+  assert.equal(nextRecurrenceDate('2026-12-16', 'weekly'), '2026-12-23');
+  assert.equal(nextRecurrenceDate('2026-12-16', 'none'), undefined);
+  const late = overdueTasks(
+    [
+      {...task, id: 'old', date: '2026-12-14', done: false},
+      {...task, id: 'old-done', date: '2026-12-14', done: true},
+      {...task, id: 'today', date: '2026-12-16', done: false},
+    ],
+    '2026-12-16',
+  );
+  assert.deepEqual(
+    late.map((t) => t.id),
+    ['old'],
+  );
 });
 
 test('snooze preserves future end alarm, skips obsolete alarms, and respects completion', () => {
@@ -169,10 +192,23 @@ test('daily progress survives serialization, is nonnegative, and retained for 18
     found.map((f) => f.note.id),
     ['b', 'c'],
   );
+  const md = '# Goals\n- [ ] Ship release\n- [x] Run tests\n- Item';
+  const parsedLines = parseNoteLines(md);
+  assert.equal(parsedLines[0].kind, 'heading');
+  assert.equal(parsedLines[1].kind, 'check');
+  assert.equal(parsedLines[1].checked, false);
+  assert.equal(parsedLines[2].checked, true);
+  assert.equal(parsedLines[3].kind, 'bullet');
+  assert.equal(toggleChecklistLine(md, 1).split('\n')[1], '- [x] Ship release');
+  assert.equal(toggleChecklistLine(md, 2).split('\n')[2], '- [ ] Run tests');
 });
 
 test('focus skips do not earn sessions, full rounds get the long break', () => {
   const cycle = new Pomodoro({focus: 25, short: 5, long: 15, rounds: 2});
+  cycle.setFocusMinutes(45);
+  assert.equal(cycle.timer.duration, 2700);
+  assert.equal(cycle.completed, 0);
+  cycle.setFocusMinutes(25);
   cycle.advance(false);
   assert.equal(cycle.completed, 0);
   assert.equal(cycle.timer.duration, 300);
@@ -292,6 +328,16 @@ test('secondary text keeps 4.5:1 contrast on glass over a white desktop', () => 
     const contrast = (deepText + 0.05) / (luminance(bg) + 0.05);
     assert.ok(contrast >= 4.5, 'Insufficient sky-deep contrast ' + contrast + ' on ' + rgba);
   }
+  const deepErr = css.match(/\.mirai-sky-deep \.mirai-error \{\s*color:\s*#([a-f0-9]{6})/i);
+  assert.ok(deepErr);
+  const deepErrLum = luminance(deepErr[1].match(/../g)!.map((pair) => parseInt(pair, 16)));
+  for (const rgba of Object.values(paint(fallbackTint, false, 'sky-deep'))) {
+    const channels = rgba.slice(5, -1).split(',').map(Number);
+    const alpha = channels.pop()!;
+    const bg = channels.map((value) => value * alpha + 255 * (1 - alpha));
+    const contrast = (deepErrLum + 0.05) / (luminance(bg) + 0.05);
+    assert.ok(contrast >= 4.5, 'Insufficient sky-deep error contrast ' + contrast + ' on ' + rgba);
+  }
   assert.equal(paint(fallbackTint, false, 'black').top, 'rgba(0, 0, 0, 1)');
 });
 
@@ -319,8 +365,14 @@ test('local math follows operator precedence and rejects invalid text and non-fi
     {code: false, text: 'After'},
   ]);
   assert.equal(isLiveExpression('12 * 8'), true);
+  assert.equal(isLiveExpression('ans + 5', 37), true);
+  assert.equal(isLiveExpression('ans + 5'), false);
   assert.equal(isLiveExpression('10 km to mi'), true);
   assert.equal(isLiveExpression('hello world'), false);
+  const calcHist = decodeCalcHistory(
+    encodeCalcHistory([{expr: '2 + 2', answer: '4', time: 1000}]),
+  );
+  assert.deepEqual(calcHist, [{expr: '2 + 2', answer: '4', time: 1000}]);
   for (const input of [
     '=',
     '1/0=',
@@ -758,7 +810,7 @@ test('multi-feed calendar decoding migrates legacy single URLs and rejects unsaf
 test('OpenAI-compatible payloads, history persistence, presets, and clipboard image tokens validate cleanly', () => {
   const turns: ChatTurn[] = [
     {role: 'user', parts: [{text: 'Hello'}]},
-    {role: 'model', parts: [{text: 'Hi there'}]},
+    {role: 'model', parts: [{text: 'Hi there'}], provider: 'Ollama'},
   ];
   const req = openaiQuestion('Next?', turns, null, 'llama3.2', new Date());
   assert.equal(req.model, 'llama3.2');

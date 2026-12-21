@@ -102,42 +102,105 @@ export function sortHistory(items: string[], pinned: string[]) {
   return [...pinned.filter((item) => items.includes(item)), ...items.filter((item) => !pinSet.has(item))];
 }
 
+export type ClipboardKind = 'all' | 'text' | 'image' | 'link' | 'color';
+
+export function isUrlItem(value: string): boolean {
+  const trimmed = value.trim();
+  return /^https?:\/\/[^\s<>()"]+$/i.test(trimmed) && trimmed.length <= 2048;
+}
+
+export function parseColorItem(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) return trimmed;
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(trimmed))
+    return trimmed;
+  if (/^hsla?\(\s*\d{1,3}\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(trimmed))
+    return trimmed;
+  return undefined;
+}
+
+export function classifyClipboardItem(
+  value: string,
+  images?: Record<string, ClipboardImage>,
+): Exclude<ClipboardKind, 'all'> {
+  if (isImageToken(value) || images?.[value]) return 'image';
+  if (isUrlItem(value)) return 'link';
+  if (parseColorItem(value)) return 'color';
+  return 'text';
+}
+
+export function isClipboardAppIgnored(wmClass: string, title: string, ignoredList: string): boolean {
+  const tokens = ignoredList
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!tokens.length) return false;
+  const cls = wmClass.toLowerCase();
+  const winTitle = title.toLowerCase();
+  return tokens.some((tok) => (cls && cls.includes(tok)) || (winTitle && winTitle.includes(tok)));
+}
+
+export function isSafeRegex(pattern: string): boolean {
+  if (!pattern || pattern.length > 80) return false;
+  // Guard against nested quantifiers such as (a+)+ or ([a-z]+)* that cause catastrophic backtracking.
+  if (/\([^)]*[+*][^)]*\)\s*[+*?{]/.test(pattern)) return false;
+  if (/[+*]\s*[+*]/.test(pattern)) return false;
+  return true;
+}
+
 export function filterHistoryResult(
   items: string[],
   query: string,
   images?: Record<string, ClipboardImage>,
+  kind: ClipboardKind = 'all',
 ): {items: string[]; invalidRegex: boolean} {
+  const scoped =
+    kind === 'all' ? items : items.filter((item) => classifyClipboardItem(item, images) === kind);
   const clean = query.trim();
-  if (!clean) return {items, invalidRegex: false};
+  if (!clean) return {items: scoped, invalidRegex: false};
   const labelFor = (item: string) => (isImageToken(item) ? (images?.[item]?.label ?? 'Image') : item);
   if (clean.length <= 120 && clean.startsWith('/')) {
     const match = /^\/(.+)\/([gimsuy]*)$/.exec(clean);
     if (match) {
+      if (!isSafeRegex(match[1])) {
+        const fallback = match[1].toLowerCase();
+        return {
+          items: scoped.filter((item) => labelFor(item).toLowerCase().includes(fallback)),
+          invalidRegex: true,
+        };
+      }
       try {
         const flags = match[2].includes('i') ? match[2] : match[2] + 'i';
         const re = new RegExp(match[1], flags.replace(/g/g, ''));
-        return {items: items.filter((item) => re.test(labelFor(item))), invalidRegex: false};
+        return {items: scoped.filter((item) => re.test(labelFor(item))), invalidRegex: false};
       } catch {
         const fallback = match[1].toLowerCase();
         return {
-          items: items.filter((item) => labelFor(item).toLowerCase().includes(fallback)),
+          items: scoped.filter((item) => labelFor(item).toLowerCase().includes(fallback)),
           invalidRegex: true,
         };
       }
     }
   }
   const needle = clean.toLowerCase();
-  return {items: items.filter((item) => labelFor(item).toLowerCase().includes(needle)), invalidRegex: false};
+  return {items: scoped.filter((item) => labelFor(item).toLowerCase().includes(needle)), invalidRegex: false};
 }
 
-export function filterHistory(items: string[], query: string, images?: Record<string, ClipboardImage>) {
-  return filterHistoryResult(items, query, images).items;
+export function filterHistory(
+  items: string[],
+  query: string,
+  images?: Record<string, ClipboardImage>,
+  kind: ClipboardKind = 'all',
+) {
+  return filterHistoryResult(items, query, images, kind).items;
 }
 
 export type SurfaceTone = 'dark' | 'light' | 'sky-deep';
 export type ShelfData = {files: string[]; texts: string[]; autoRemove?: boolean};
 export type ClipboardData = {
   history: string[];
+  historyAdded?: string;
+  historyRemoved?: string;
   pinned?: string[];
   images?: Record<string, ClipboardImage>;
   paused?: boolean;
@@ -152,6 +215,7 @@ export type TrayMessage =
   | {files: string[]; texts: string[]}
   | {copy: string; closeAfter?: boolean}
   | {copyImage: string; closeAfter?: boolean}
+  | {ocrImage: string}
   | {remove: string}
   | {pin: string}
   | {pause: boolean}

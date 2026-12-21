@@ -27,6 +27,8 @@ export class Services {
   private calendarAttempt = 0;
   private feedCaches = new Map<string, HttpCache>();
   private feedEvents = new Map<string, CalendarEvent[]>();
+  private nativeEvents: CalendarEvent[] = [];
+  private icalEvents: CalendarEvent[] = [];
   private lyricCache = new Map<string, {lines: Lyric[]; status: string}>();
   private offsetCache = new Map<string, number>();
   private lastMedia?: Media;
@@ -290,16 +292,36 @@ export class Services {
     this.changed('weather');
   }
 
+  private publishCalendarEvents() {
+    const merged: CalendarEvent[] = [];
+    const seen = new Set<string>();
+    for (const ev of [...this.icalEvents, ...this.nativeEvents]) {
+      const key = ev.title + '|' + ev.start + '|' + ev.end;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(ev);
+    }
+    merged.sort((a, b) => a.start - b.start);
+    this.planner.events = merged;
+  }
+
+  setNativeEvents(events: CalendarEvent[]) {
+    this.nativeEvents = events;
+    this.publishCalendarEvents();
+    this.changed('calendar');
+  }
+
   updateCalendar(reset = true) {
     const {settings} = this.planner;
     this.life.cancel('calendar');
     this.web.cancel('calendar');
     const active = settings.get_boolean('enable-calendar') && settings.get_boolean('enable-tasks');
     if (!active || reset) {
-      this.planner.events = [];
+      this.icalEvents = [];
       this.calendarAttempt = 0;
       this.feedCaches.clear();
       this.feedEvents.clear();
+      this.publishCalendarEvents();
     }
     this.planner.calendarStatus = '';
     if (!active) return;
@@ -378,20 +400,27 @@ export class Services {
         merged.sort((a, b) => a.start - b.start);
         return {
           events: merged,
+          partialFailure: failedNames.length > 0,
           warning: failedNames.length
             ? 'Could not refresh: ' + failedNames.slice(0, 3).join(', ')
             : '',
         };
       },
       (result) => {
-        this.calendarAttempt = 0;
         if (result !== null) {
-          this.planner.events = result.events;
+          this.icalEvents = result.events;
+          this.publishCalendarEvents();
           this.planner.calendarStatus = result.warning;
         } else {
           this.planner.calendarStatus = '';
         }
-        this.life.after('calendar', halfHour, () => this.updateCalendar(false));
+        if (result?.partialFailure) {
+          const delay = backoff[Math.min(this.calendarAttempt++, backoff.length - 1)];
+          this.life.after('calendar', delay, () => this.updateCalendar(false));
+        } else {
+          this.calendarAttempt = 0;
+          this.life.after('calendar', halfHour, () => this.updateCalendar(false));
+        }
         this.changed('calendar');
       },
       (message) => {

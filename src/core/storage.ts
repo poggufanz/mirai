@@ -14,21 +14,30 @@ function bumpGen(path: string) {
   pathGen.set(path, (pathGen.get(path) ?? 0) + 1);
 }
 
-function ensureDirAsync(dirPath: string): Promise<void> {
-  return new Promise((resolve) => {
-    const dir = Gio.File.new_for_path(dirPath);
+function hardenDirPermissions(dirPath: string) {
+  const root = GLib.build_filenamev([GLib.get_user_data_dir(), 'mirai']);
+  try {
+    GLib.mkdir_with_parents(dirPath, 0o700);
+  } catch {
+    /* ignore mkdir error */
+  }
+  let cur = dirPath;
+  for (let i = 0; i < 6 && cur; i++) {
     try {
-      dir.make_directory_with_parents(null);
-      try {
-        GLib.chmod(dirPath, 0o700);
-      } catch {
-        /* ignore chmod failure */
-      }
+      GLib.chmod(cur, 0o700);
     } catch {
-      /* directory may already exist */
+      /* ignore chmod error */
     }
-    resolve();
-  });
+    if (cur === root) break;
+    const parent = GLib.path_get_dirname(cur);
+    if (!parent || parent === cur || !parent.startsWith(root)) break;
+    cur = parent;
+  }
+}
+
+function ensureDirAsync(dirPath: string): Promise<void> {
+  hardenDirPermissions(dirPath);
+  return Promise.resolve();
 }
 
 function drain(path: string) {
@@ -67,11 +76,16 @@ function drain(path: string) {
       new GLib.Bytes(op.bytes),
       null,
       false,
-      Gio.FileCreateFlags.REPLACE_DESTINATION,
+      Gio.FileCreateFlags.REPLACE_DESTINATION | Gio.FileCreateFlags.PRIVATE,
       null,
       (_f, res) => {
         try {
           file.replace_contents_finish(res);
+          try {
+            GLib.chmod(path, 0o600);
+          } catch {
+            /* ignore chmod error */
+          }
           finish();
         } catch (err) {
           finish(err);

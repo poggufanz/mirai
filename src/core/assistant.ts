@@ -141,12 +141,44 @@ export function convertUnit(text: string): {value: number; unit: string} | undef
   return Number.isFinite(value) ? {value, unit: lt.label} : undefined;
 }
 
-export function isLiveExpression(text: string) {
+export function isLiveExpression(text: string, lastAnswer?: number) {
   const clean = text.trim();
   if (!clean || clean.length > 240) return false;
   if (clean.endsWith('=')) return true;
   if (convertUnit(clean) || conversion(clean)) return true;
-  return /(?:\d.*[+\-*×x/÷^%()]|sqrt\s*\()/i.test(clean) && calculate(clean) !== undefined;
+  return (
+    (/(?:\d.*[+\-*×x/÷^%()]|sqrt\s*\(|\bans\b)/i.test(clean) &&
+      calculate(clean, lastAnswer) !== undefined)
+  );
+}
+
+export type CalcEntry = {expr: string; answer: string; time: number};
+
+export function decodeCalcHistory(raw: string): CalcEntry[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (e): e is CalcEntry =>
+          !!e &&
+          typeof e.expr === 'string' &&
+          !!e.expr.trim() &&
+          e.expr.length <= 240 &&
+          typeof e.answer === 'string' &&
+          !!e.answer.trim() &&
+          e.answer.length <= 120 &&
+          typeof e.time === 'number' &&
+          Number.isFinite(e.time),
+      )
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
+export function encodeCalcHistory(entries: CalcEntry[]): string {
+  return JSON.stringify(entries.slice(0, 20));
 }
 
 export type Conversion = {amount: number; from: string; to: string};
@@ -243,7 +275,7 @@ export function decodePresets(raw: string): AiPreset[] {
   }
 }
 
-export type ChatTurn = {role: 'user' | 'model'; parts: {text: string}[]};
+export type ChatTurn = {role: 'user' | 'model'; parts: {text: string}[]; provider?: string};
 
 function systemInstruction(translation: string | null, text: string, now: Date, rates?: Rates) {
   return translation
@@ -333,14 +365,18 @@ export function decodeHistory(raw: string): ChatTurn[] {
     const out: ChatTurn[] = [];
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
-      const turn = item as {role?: unknown; parts?: unknown};
+      const turn = item as {role?: unknown; parts?: unknown; provider?: unknown};
       if (turn.role !== 'user' && turn.role !== 'model') continue;
       if (!Array.isArray(turn.parts) || !turn.parts.length) continue;
       const text = turn.parts
         .map((p) => (p && typeof p === 'object' && typeof (p as {text?: unknown}).text === 'string' ? (p as {text: string}).text : ''))
         .join('');
       if (!text || text.length > 8192) continue;
-      out.push({role: turn.role, parts: [{text}]});
+      const provider =
+        typeof turn.provider === 'string' && turn.provider.trim() && turn.provider.length <= 32
+          ? turn.provider.trim()
+          : undefined;
+      out.push(provider ? {role: turn.role, parts: [{text}], provider} : {role: turn.role, parts: [{text}]});
     }
     return out.slice(-20);
   } catch {
@@ -354,6 +390,7 @@ export function encodeHistory(turns: ChatTurn[]): string {
     .map((turn) => ({
       role: turn.role,
       parts: [{text: turn.parts.map((p) => p.text).join('').slice(0, 8192)}],
+      ...(turn.provider ? {provider: turn.provider.slice(0, 32)} : {}),
     }));
   let encoded = JSON.stringify(trimmed);
   const encoder = new TextEncoder();

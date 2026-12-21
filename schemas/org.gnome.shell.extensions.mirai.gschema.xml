@@ -31,12 +31,15 @@
     <key name="notify-keyboard-backlight" type="b"><default>true</default><summary>Show keyboard backlight changes</summary></key>
     <key name="notify-microphone" type="b"><default>true</default><summary>Show microphone mute and level changes</summary></key>
     <key name="notify-battery" type="b"><default>true</default><summary>Show power changes</summary></key>
+    <key name="notify-bluetooth" type="b"><default>true</default><summary>Show Bluetooth connection changes</summary></key>
     <key name="notify-keyboard" type="b"><default>true</default><summary>Show Caps Lock and input source changes</summary></key>
     <key name="notify-banners" type="b"><default>true</default><summary>Show simple GNOME notification banners</summary></key>
+    <key name="notify-interactive" type="b"><default>false</default><summary>Show interactive GNOME notifications with action buttons in the notch</summary></key>
     <key name="muted-apps" type="s"><default>''</default><summary>Comma-separated app names ignored by notch notification banners</summary></key>
     <key name="battery-saver" type="b"><default>true</default><summary>Reduce motion on battery</summary></key>
     <key name="enable-clipboard" type="b"><default>false</default><summary>Keep clipboard text and images across restarts</summary></key>
     <key name="clipboard-paste" type="b"><default>false</default><summary>Automatically paste clipboard items selected via keyboard</summary></key>
+    <key name="clipboard-ignored-apps" type="s"><default>'keepassxc,bitwarden,1password,pass,seahorse'</default><summary>Comma-separated application names excluded from clipboard capture</summary></key>
     <key name="shelf-auto-remove" type="b"><default>false</default><summary>Remove staged shelf items after dragging them out</summary></key>
     <key name="media-app-volume" type="b"><default>false</default><summary>Prefer per-app media volume control</summary></key>
     <key name="enable-lyrics" type="b"><default>false</default><summary>Fetch lyrics from LRCLIB</summary></key>
@@ -49,6 +52,8 @@
     <key name="prayer-pause" type="b"><default>false</default><summary>Pause music at prayer time</summary></key>
     <key name="hanafi" type="b"><default>false</default><summary>Use Hanafi Asr calculation</summary></key>
     <key name="enable-calendar" type="b"><default>false</default><summary>Read iCal calendars</summary></key>
+    <key name="enable-native-calendar" type="b"><default>false</default><summary>Read native GNOME Online Accounts and Evolution Data Server calendars</summary></key>
+    <key name="enable-meeting-chip" type="b"><default>true</default><summary>Show upcoming meeting countdown chip in the collapsed notch</summary></key>
     <key name="hide-all-day" type="b"><default>false</default><summary>Hide all-day calendar events</summary></key>
     <key name="enable-weather" type="b"><default>false</default><summary>Get MET Norway weather</summary></key>
     <key name="weather-unit" type="s"><default>'auto'</default><summary>Temperature unit: auto, c, or f</summary></key>
@@ -63,6 +68,8 @@
     <key name="break-minutes" type="i"><range min="1" max="60"/><default>5</default><summary>Short break length</summary></key>
     <key name="long-break-minutes" type="i"><range min="1" max="90"/><default>15</default><summary>Long break length</summary></key>
     <key name="round-length" type="i"><range min="1" max="12"/><default>4</default><summary>Sessions before a long break</summary></key>
+    <key name="focus-goal" type="i"><range min="1" max="24"/><default>4</default><summary>Daily focus session goal</summary></key>
+    <key name="focus-goal-text" type="s"><default>''</default><summary>Optional goal label for the current focus session</summary></key>
     <key name="water-goal" type="i"><range min="250" max="6000"/><default>2000</default><summary>Water goal in millilitres</summary></key>
     <key name="glass-size" type="i"><range min="50" max="1000"/><default>250</default><summary>Serving size in millilitres</summary></key>
     <key name="water-interval" type="i"><range min="10" max="240"/><default>60</default><summary>Water reminder interval in minutes</summary></key>

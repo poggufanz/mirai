@@ -17,6 +17,24 @@ export function control(title: string, clicked: () => void, icon?: string) {
   return b;
 }
 
+function confirmDestructive(
+  anchor: Gtk.Widget,
+  heading: string,
+  body: string,
+  confirmLabel: string,
+  onConfirm: () => void,
+) {
+  const root = anchor.get_root();
+  const dialog = new Adw.AlertDialog({heading, body});
+  dialog.add_response('cancel', 'Cancel');
+  dialog.add_response('confirm', confirmLabel);
+  dialog.set_response_appearance('confirm', Adw.ResponseAppearance.DESTRUCTIVE);
+  dialog.connect('response', (_d, id) => {
+    if (id === 'confirm') onConfirm();
+  });
+  dialog.present(root instanceof Gtk.Widget ? root : null);
+}
+
 export function linkAccount(
   service: 'gemini' | 'calendar',
   settings: Gio.Settings,
@@ -33,7 +51,18 @@ export function linkAccount(
   const field = new Adw.PasswordEntryRow({title: 'API key'});
   field.set_name('mirai-gemini-secret');
   const status = new Adw.ActionRow({title: 'Checking GNOME Keyring…'});
-  const removeBtn = control('Remove', () => write(true), 'edit-delete-symbolic');
+  const removeBtn = control(
+    'Remove',
+    () =>
+      confirmDestructive(
+        status,
+        'Remove saved API key?',
+        'This deletes the stored key from GNOME Keyring.',
+        'Remove',
+        () => write(true),
+      ),
+    'edit-delete-symbolic',
+  );
   const saveBtn = control('Save', () => write(false));
   removeBtn.sensitive = false;
   let stored = false;
@@ -120,12 +149,20 @@ export function linkAccount(
           }
           return {message: 'Connected to Gemini', saved: true};
         }
+        let endpointUrl = '';
         try {
-          aiEndpointUrl('openai', settings.get_string('ai-endpoint'));
+          endpointUrl = aiEndpointUrl('openai', settings.get_string('ai-endpoint'));
         } catch (error) {
           return {message: 'Saved, but check endpoint: ' + messageFor(error), saved: true};
         }
-        return {message: 'API key saved in GNOME Keyring', saved: true};
+        status.title = 'Saved. Verifying endpoint…';
+        try {
+          const modelsUrl = endpointUrl.replace(/\/chat\/completions$/, '/models');
+          await web.get(modelsUrl, cancel, {bearer: value, publicOnly: true, maxBytes: 128 * 1024});
+          return {message: 'Connected to OpenAI-compatible API', saved: true};
+        } catch (error) {
+          return {message: 'Saved, but check failed: ' + messageFor(error), saved: true};
+        }
       },
       ({message, saved}) => {
         stored = saved;
@@ -200,12 +237,60 @@ function linkCalendars(settings: Gio.Settings, web: Web) {
   };
 
   const renderFeeds = () => {
+    const colorNames = ['Blue', 'Mint', 'Amber', 'Violet', 'Rose'];
     for (const old of feedRows.splice(0)) group.remove(old);
     for (const feed of feeds) {
       const row = new Adw.ActionRow({
         title: feed.name,
-        subtitle: (['Blue', 'Mint', 'Amber', 'Violet', 'Rose'][feed.color] ?? 'Blue') + ' · iCal feed',
+        subtitle: (colorNames[feed.color] ?? 'Blue') + ' · iCal feed',
       });
+      const recolorBtn = control(
+        'Change color for ' + feed.name,
+        () => {
+          const nextColor = (feed.color + 1) % colors.length;
+          const next = feeds.map((f) => (f.id === feed.id ? {...f, color: nextColor} : f));
+          persistFeeds(next, 'Updated calendar color');
+        },
+        'color-select-symbolic',
+      );
+      const renameBtn = control(
+        'Rename ' + feed.name,
+        () => {
+          const root = row.get_root();
+          const dialog = new Gtk.Window({
+            title: 'Rename calendar',
+            transient_for: root instanceof Gtk.Window ? root : undefined,
+            modal: true,
+            resizable: false,
+            default_width: 340,
+          });
+          const box = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 12,
+            margin_top: 16,
+            margin_bottom: 16,
+            margin_start: 16,
+            margin_end: 16,
+          });
+          const entry = new Gtk.Entry({text: feed.name, max_length: 64});
+          const actions = new Gtk.Box({spacing: 8, halign: Gtk.Align.END});
+          const save = () => {
+            const renamed = entry.text.trim().slice(0, 64);
+            if (!renamed) return;
+            const next = feeds.map((f) => (f.id === feed.id ? {...f, name: renamed} : f));
+            dialog.close();
+            persistFeeds(next, 'Renamed calendar');
+          };
+          entry.connect('activate', save);
+          actions.append(control('Cancel', () => dialog.close()));
+          actions.append(control('Save', save));
+          box.append(entry);
+          box.append(actions);
+          dialog.set_child(box);
+          dialog.present();
+        },
+        'document-edit-symbolic',
+      );
       const toggle = new Gtk.Switch({active: feed.enabled, valign: Gtk.Align.CENTER});
       toggle.connect('notify::active', () => {
         if (toggle.active === feed.enabled) return;
@@ -214,12 +299,21 @@ function linkCalendars(settings: Gio.Settings, web: Web) {
       });
       const del = control(
         'Remove ' + feed.name,
-        () => {
-          const next = feeds.filter((f) => f.id !== feed.id);
-          persistFeeds(next, next.length ? 'Calendar removed' : 'Removed from GNOME Keyring');
-        },
+        () =>
+          confirmDestructive(
+            row,
+            'Remove "' + feed.name + '"?',
+            'This deletes the saved iCal feed URL from GNOME Keyring.',
+            'Remove',
+            () => {
+              const next = feeds.filter((f) => f.id !== feed.id);
+              persistFeeds(next, next.length ? 'Calendar removed' : 'Removed from GNOME Keyring');
+            },
+          ),
         'edit-delete-symbolic',
       );
+      row.add_suffix(recolorBtn);
+      row.add_suffix(renameBtn);
       row.add_suffix(toggle);
       row.add_suffix(del);
       group.add(row);
@@ -247,9 +341,38 @@ function linkCalendars(settings: Gio.Settings, web: Web) {
     field.text = '';
     nameField.text = '';
     colorDrop.selected = (color + 1) % colors.length;
-    persistFeeds(
-      [...feeds, {id: GLib.uuid_string_random(), name, url, color, enabled: true}],
-      'Calendar linked',
+    const next = [...feeds, {id: GLib.uuid_string_random(), name, url, color, enabled: true}];
+    addBtn.sensitive = false;
+    status.title = 'Saving and checking calendar…';
+    void web.run(
+      'calendar',
+      async (cancel) => {
+        try {
+          await storeCredential('calendar', encodeCalendarFeeds(next), cancel);
+        } catch {
+          throw new WebError('Unlock GNOME Keyring and try again.');
+        }
+        try {
+          const sample = await web.get(url, cancel, {maxBytes: 256 * 1024, publicOnly: true});
+          if (!sample.includes('BEGIN:VCALENDAR'))
+            return {saved: next, message: 'Saved, but the URL did not return an iCal calendar.'};
+          return {saved: next, message: 'Calendar linked and verified'};
+        } catch (error) {
+          return {saved: next, message: 'Saved, but check failed: ' + messageFor(error)};
+        }
+      },
+      ({saved, message}) => {
+        feeds = saved;
+        addBtn.sensitive = true;
+        settings.set_boolean('enable-calendar', saved.some((f) => f.enabled));
+        bumpRevision();
+        renderFeeds();
+        status.title = message;
+      },
+      (msg) => {
+        addBtn.sensitive = true;
+        status.title = msg;
+      },
     );
   };
 

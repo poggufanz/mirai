@@ -26,7 +26,7 @@ for source in (Path('src') / 'ui').glob('*.ts'):
 entries = {'extension.js', 'prefs.js', 'tray.js', 'metadata.json', 'stylesheet.css',
            'paper-sky.svg', 'art-planet.png', 'art-sky.png', 'art-space.png',
            'art-aurora.png', 'art-sunset.png', 'art-sakura.png',
-           'calendar.js', 'ocr.py', 'spectrum.py', 'THIRD_PARTY_NOTICES', f'schemas/{schema}.gschema.xml'}
+           'calendar.js', 'ocr.py', 'spectrum.py', 'mirror.py', 'THIRD_PARTY_NOTICES', f'schemas/{schema}.gschema.xml'}
 with ZipFile(f'{uuid}.shell-extension.zip') as archive:
     names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
     if sorted(names) != sorted(entries):
@@ -53,6 +53,7 @@ lifecycle = {
     'ui/dateBar.ts': ('slot.set_child(date)', 'date.x_expand = expand', 'this.host.destroy()', 'this.life.close()'),
     'core/channel.ts': ('connection.close(', 'service.close()'),
     'core/spectrum.ts': ('force_exit()', 'this.cancel?.cancel()'),
+    'core/mirror.ts': ('force_exit()', 'this.cancel?.cancel()'),
     'ui/shelf.ts': ( 'this.closeTray()', 'this.life.close()'),
     'prefs/rows.ts': ('Gio.Settings.unbind(',),
 }

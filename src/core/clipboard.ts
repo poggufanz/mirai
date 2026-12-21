@@ -6,6 +6,7 @@ import {
   imageLimit,
   imageMime,
   imagePrefix,
+  isClipboardAppIgnored,
   isImageToken,
   plainTextMime,
   remember,
@@ -43,6 +44,8 @@ export class ClipboardHistory {
   items: string[] = [];
   pinned: string[] = [];
   paused = false;
+  version = 0;
+  lastDelta?: {added?: string; removed?: string};
   private images = new Map<string, ClipboardImage>();
   private watcher?: Lifetime;
   private io = new Lifetime();
@@ -53,7 +56,16 @@ export class ClipboardHistory {
   private gen = 0;
   private undoSnapshot?: {items: string[]; pinned: string[]; images: [string, ClipboardImage][]};
 
-  constructor(private changed: () => void) {}
+  constructor(
+    private changed: () => void,
+    private ignoredApps: () => string = () => '',
+  ) {}
+
+  private notify(delta?: {added?: string; removed?: string}) {
+    this.version++;
+    this.lastDelta = delta;
+    this.changed();
+  }
 
   get enabled() {
     return !!this.watcher;
@@ -147,7 +159,7 @@ export class ClipboardHistory {
         this.items = [...new Set([...this.items, ...storedItems])];
         this.pinned = [...new Set([...this.pinned, ...storedPinned])].slice(0, Math.min(this.limit, 32));
         this.trim();
-        this.changed();
+        this.notify();
       } catch {
         /* Corrupt history file is ignored. */
       }
@@ -205,6 +217,16 @@ export class ClipboardHistory {
         if (type !== Meta.SelectionType.SELECTION_CLIPBOARD || this.paused) return;
         this.read?.cancel();
         if (!source) return;
+        const focusWin = global.display.focus_window;
+        if (
+          focusWin &&
+          isClipboardAppIgnored(
+            focusWin.get_wm_class?.() ?? '',
+            focusWin.get_title?.() ?? '',
+            this.ignoredApps(),
+          )
+        )
+          return;
         const mimes = owner.get_mimetypes(type) ?? [];
         const textMime = plainTextMime(mimes);
         const imgMime = !textMime ? imageMime(mimes) : undefined;
@@ -222,11 +244,13 @@ export class ClipboardHistory {
             const bytes = output.steal_as_bytes().get_data();
             if (!bytes || !bytes.length) return;
             this.gen++;
+            let addedItem: string | undefined;
             if (textMime) {
               const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes).replace(/\0$/, '');
               const items = remember(this.items, text, this.limit + this.pinned.length);
               if (items === this.items || this.items[0] === text) return;
               this.items = items;
+              addedItem = text;
             } else if (imgMime) {
               const checksum = GLib.compute_checksum_for_data(GLib.ChecksumType.SHA256, bytes);
               if (!checksum) return;
@@ -239,13 +263,19 @@ export class ClipboardHistory {
               const items = remember(this.items, token, this.limit + this.pinned.length);
               if (items === this.items || this.items[0] === token) return;
               this.items = items;
+              addedItem = token;
               void writeFileBytes(path, bytes).then(() => {
-                if (!watch.closed) this.changed();
+                if (!watch.closed) this.notify();
               });
             }
+            const beforeLen = this.items.length;
             this.trim();
             this.scheduleSave();
-            this.changed();
+            this.notify(
+              addedItem && !imgMime && this.items.length === beforeLen && this.pinned.length === 0
+                ? {added: addedItem}
+                : undefined,
+            );
           } catch {
             // A disappearing clipboard owner or a non-UTF8 selection is not history.
           } finally {
@@ -269,14 +299,14 @@ export class ClipboardHistory {
     }
     this.trim();
     this.scheduleSave();
-    this.changed();
+    this.notify();
   }
 
   setPaused(paused: boolean) {
     if (this.paused === paused) return;
     this.paused = paused;
     if (paused) this.read?.cancel();
-    this.changed();
+    this.notify();
   }
 
   undo() {
@@ -290,7 +320,7 @@ export class ClipboardHistory {
     this.pinned = snap.pinned;
     this.trim();
     this.saveNow();
-    this.changed();
+    this.notify();
   }
 
   clear(item?: string) {
@@ -305,7 +335,7 @@ export class ClipboardHistory {
       };
       this.io.after('undo', 6000, () => {
         this.expireUndo();
-        if (!this.io.closed) this.changed();
+        if (!this.io.closed) this.notify();
       });
     }
     if (item === undefined) {
@@ -317,7 +347,7 @@ export class ClipboardHistory {
     }
     this.trim(shouldUndo);
     this.saveNow();
-    this.changed();
+    this.notify(item !== undefined ? {removed: item} : undefined);
   }
 
   destroy() {

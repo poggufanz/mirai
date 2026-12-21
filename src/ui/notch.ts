@@ -25,7 +25,7 @@ import St from 'gi://St';
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {activeMeeting} from '../core/agenda';
+import {activeMeeting, type CalendarEvent} from '../core/agenda';
 import {compactLyricMaxSide, geometry, notchWidth} from '../core/format';
 import {Lifetime} from '../core/lifetime';
 import {
@@ -165,6 +165,9 @@ export class Notch {
   private shelfEnabled = true;
   private recordingHandles = new Set<unknown>();
   private activeMonitorLife?: Lifetime;
+  private nativeCalLife?: Lifetime;
+  private dismissedMeetingKey = '';
+  private emptySetupBtn?: St.Button;
   private privacyIndicator?: St.Button;
   private lastMotionTime = 0;
   private lastMotionX = -999;
@@ -182,8 +185,10 @@ export class Notch {
     (next) => this.settings.set_boolean('media-app-volume', next),
     () => this.raisePlayer(),
   );
-  private bar = new DateBar(this.card, (target) =>
-    this.open(this.available(pageFor(target)) ? target : undefined),
+  private bar = new DateBar(
+    this.card,
+    (target) => this.open(this.available(pageFor(target)) ? target : undefined),
+    () => this.dismissMeeting(),
   );
   private shelf: QuickShelf;
   private theme = St.ThemeContext.get_for_stage(global.stage);
@@ -206,6 +211,11 @@ export class Notch {
       () => this.close(),
       resize,
       (joined) => this.syncShelfJoin(joined),
+      (bytes) => {
+        if (this.hidden || this.locked || !this.settings.get_boolean('enable-ocr')) return;
+        this.close();
+        void this.ocr.recognizeBytes(bytes, this.settings.get_string('ocr-language'));
+      },
     );
     this.navigation = new Navigation(
       (id) => this.open(id, this.tab ? this.pinned : true),
@@ -283,8 +293,19 @@ export class Notch {
       prefs,
       edit,
       () => this.power.peripherals,
+      path,
     );
-    this.empty.add_child(row(icon('audio-x-generic-symbolic', 18), label('Nothing playing', 'mirai-title')));
+    this.emptySetupBtn = action(
+      'Setup guide',
+      () => {
+        this.open('hub', true, true);
+        this.dashboard.showSetup(0);
+      },
+      'mirai-chip',
+    );
+    this.empty.add_child(
+      row(icon('audio-x-generic-symbolic', 18), label('Nothing playing', 'mirai-title'), space(), this.emptySetupBtn),
+    );
     this.empty.add_child(label('Start music or a podcast to control it here.', 'mirai-muted', true));
     this.disabled.add_child(this.disabledTitle);
     this.disabled.add_child(
@@ -381,7 +402,7 @@ export class Notch {
       return;
     }
     if (domain === 'weather') {
-      if (this.tab === 'hub' && this.settings.get_boolean('enable-widgets')) this.dashboard.draw();
+      if (this.tab === 'hub' && this.settings.get_boolean('enable-widgets')) this.dashboard.draw('weather');
       this.render();
       return;
     }
@@ -394,7 +415,11 @@ export class Notch {
     if (domain === 'all' || domain === 'planner') this.services.updateWeather();
     if (domain !== 'power' && this.tab === 'tasks' && this.available('tasks')) this.tasks.draw();
     if (this.tab === 'hub') {
-      if (domain !== 'power' || this.settings.get_boolean('enable-widgets')) this.dashboard.draw();
+      if (domain === 'power') {
+        if (this.settings.get_boolean('enable-widgets')) this.dashboard.draw('power');
+      } else {
+        this.dashboard.draw();
+      }
     }
     this.render();
   }
@@ -761,6 +786,82 @@ export class Notch {
     return this.pointerInside();
   }
 
+  private dismissMeeting() {
+    const m = this.currentMeeting();
+    if (!m) return;
+    this.dismissedMeetingKey = m.event.title + '|' + m.event.start;
+    this.render();
+  }
+
+  private syncNativeCalendar() {
+    const want =
+      this.settings.get_boolean('enable-tasks') && this.settings.get_boolean('enable-native-calendar');
+    if (!want) {
+      if (this.nativeCalLife) {
+        this.nativeCalLife.close();
+        this.nativeCalLife = undefined;
+        this.services.setNativeEvents([]);
+      }
+      return;
+    }
+    if (this.nativeCalLife) return;
+    try {
+      const dateMenu = Main.panel.statusArea.dateMenu as
+        | (typeof Main.panel.statusArea.dateMenu & {
+            _eventSource?: {
+              hasCalendars?: boolean;
+              requestRange?(begin: Date, end: Date): void;
+              getEvents?(begin: Date, end: Date): {id?: string; date: Date; end: Date; summary: string}[];
+              connect(signal: string, cb: () => void): number;
+              disconnect(id: number): void;
+            };
+          })
+        | undefined;
+      const source = dateMenu?._eventSource;
+      if (!source || typeof source.getEvents !== 'function') return;
+      const watch = (this.nativeCalLife = new Lifetime());
+      const meetRe =
+        /https:\/\/(?:meet\.google\.com|(?:[a-z0-9-]+\.)?zoom\.us|teams\.(?:microsoft|live)\.com|(?:[a-z0-9-]+\.)?webex\.com|meet\.jit\.si|discord\.gg)\/[^\s<>()"]+/i;
+      const pull = () => {
+        const begin = new Date(Date.now() - 7 * 86400000);
+        const end = new Date(Date.now() + 90 * 86400000);
+        try {
+          const raw = source.getEvents?.(begin, end) ?? [];
+          const mapped: CalendarEvent[] = raw
+            .filter((ev) => ev?.date && ev?.end && ev?.summary)
+            .map((ev) => {
+              const startMs = +ev.date;
+              const endMs = +ev.end;
+              const allDay =
+                endMs - startMs >= 23 * 3600000 &&
+                ev.date.getHours() === 0 &&
+                ev.date.getMinutes() === 0;
+              const link = meetRe.exec(ev.summary)?.[0]?.replace(/[.,;!?]+$/, '');
+              return {
+                title: ev.summary.slice(0, 220),
+                start: startMs,
+                end: endMs,
+                allDay,
+                color: 0,
+                calendar: 'GNOME Calendar',
+                ...(link ? {link} : {}),
+              };
+            });
+          this.services.setNativeEvents(mapped);
+        } catch {
+          /* ignore transient EDS errors */
+        }
+      };
+      watch.signal(source, source.connect('changed', pull));
+      const begin = new Date(Date.now() - 7 * 86400000);
+      const end = new Date(Date.now() + 90 * 86400000);
+      if (source.hasCalendars) source.requestRange?.(begin, end);
+      pull();
+    } catch {
+      /* CalendarServer unavailable */
+    }
+  }
+
   private syncActiveMonitorWatch() {
     const active = this.settings.get_string('monitor-mode') === 'active';
     if (!active) {
@@ -811,8 +912,10 @@ export class Notch {
     this.planner.configure(key);
     if (key === 'update-alerts') this.watchReleases();
     if (key === 'enable-visualizer') this.spectrum.reset();
-    if (['enable-calendar', 'enable-tasks', 'credential-revision'].includes(key))
+    if (['enable-calendar', 'enable-native-calendar', 'enable-tasks', 'credential-revision'].includes(key)) {
       this.services.updateCalendar();
+      this.syncNativeCalendar();
+    }
     if (
       ['widget-left', 'widget-right', 'enable-weather', 'enable-widgets', 'latitude', 'longitude'].includes(
         key,
@@ -866,6 +969,7 @@ export class Notch {
       this.dashboard.note();
     });
     this.syncActiveMonitorWatch();
+    this.syncNativeCalendar();
     if (!enabled('ocr')) this.ocr.cancel();
     if (!enabled('ask')) this.ask.reset();
     this.shelf.configure();
@@ -877,8 +981,7 @@ export class Notch {
         const lyric = this.services.updateMedia(data);
         const trackChanged = this.media?.track !== data?.track;
         if (trackChanged) this.spectrum.reset();
-        const updated =
-          lyric ||
+        const metaChanged =
           count !== this.playerCount ||
           this.media?.title !== data?.title ||
           this.media?.artist !== data?.artist ||
@@ -887,11 +990,25 @@ export class Notch {
         this.playerCount = count;
         this.media = data;
         if (this.debug !== 'live') return;
-        if (updated || !data) this.render();
+        if (metaChanged || !data) this.render();
         else {
           if (this.card.actor.visible) {
+            if (lyric) {
+              this.card.lyrics(
+                this.services.lyrics,
+                this.player?.source ?? '',
+                this.playerCount,
+                this.settings.get_boolean('split-lyrics'),
+                this.settings.get_boolean('enable-lyrics'),
+              );
+            }
             this.card.update(data);
             this.card.updateKaraoke(this.services.lyricPosition, data.length);
+          } else if (lyric && this.last === 'media' && this.settings.get_boolean('compact-lyrics')) {
+            const line = this.services.lyrics.lines[this.services.lyrics.index]?.text ?? '';
+            const expandLyrics = this.settings.get_string('compact-lyrics-mode') === 'expand';
+            this.bar.lyric(line, !this.saving, expandLyrics);
+            if (expandLyrics) this.relayout();
           }
           const wavesLive = this.card.waves.visible && !this.hidden && !this.saving && motionAllowed();
           this.spectrum.setActive(
@@ -925,6 +1042,7 @@ export class Notch {
           if (this.hud?.activate) this.clearHud();
         },
         () => this.settings.get_string('muted-apps'),
+        () => this.settings.get_boolean('notify-interactive'),
       );
       this.system.start();
     } else if (!enabled('hud') && this.system) {
@@ -1000,6 +1118,7 @@ export class Notch {
       this.actor.hide();
       this.actor.reactive = false;
       if (hide) {
+        this.dashboard.stopMirror();
         if (reason === 'manual') {
           this.ask.cancel();
           this.ocr.cancel();
@@ -1056,6 +1175,7 @@ export class Notch {
   }
 
   private close() {
+    this.dashboard.stopMirror();
     this.life.cancel('hover');
     this.debug = 'live';
     this.pinned = false;
@@ -1111,10 +1231,16 @@ export class Notch {
     if (
       this.debug !== 'live' ||
       !this.settings.get_boolean('enable-tasks') ||
-      !this.settings.get_boolean('enable-calendar')
+      !this.settings.get_boolean('enable-meeting-chip') ||
+      (!this.settings.get_boolean('enable-calendar') && !this.settings.get_boolean('enable-native-calendar'))
     )
       return undefined;
-    return activeMeeting(this.planner.events, Date.now(), this.settings.get_int('calendar-lead'));
+    const found = activeMeeting(this.planner.events, Date.now(), this.settings.get_int('calendar-lead'));
+    if (!found) return undefined;
+    const key = found.event.title + '|' + found.event.start;
+    if (key === this.dismissedMeetingKey) return undefined;
+    if (this.media?.playing && !found.live && found.minutesLeft > 5) return undefined;
+    return found;
   }
 
   private relayout() {
@@ -1165,6 +1291,7 @@ export class Notch {
     const changed = this.last !== state;
     if (changed) {
       if (this.last === 'ask') this.ask.cancel();
+      if (this.last === 'hub') this.dashboard.stopMirror();
       this.edit();
       this.tasks.leave();
     }
@@ -1186,6 +1313,8 @@ export class Notch {
     this.disabled.visible = expanded && !active;
     if (expanded && !active) this.disabledTitle.text = pages[state].name + ' is off';
     this.empty.visible = active && state === 'expanded' && !media;
+    if (this.emptySetupBtn)
+      this.emptySetupBtn.visible = !this.settings.get_boolean('onboarding-complete');
     this.card.actor.visible = active && state === 'expanded' && !!media;
     this.artwork.update(media?.art ?? '');
     const mediaArt = normalizeMediaArt(this.settings.get_string('media-art'));
@@ -1356,15 +1485,17 @@ export class Notch {
     this.actor.show();
     const budget = drawerBudget(monitor.height, Main.layoutManager.panelBox.height, factor, scale, tray);
     // Measure chrome at the current font size instead of assuming a fixed header.
+    const innerWidth = width - 32 * factor;
     const overhead =
       this.content.get_preferred_height(width)[1] -
-      this.viewport.get_preferred_height(width - 32 * factor)[1];
+      this.viewport.get_preferred_height(innerWidth)[1];
     const maxHeight = Math.max(1, Math.floor((budget - overhead) / factor));
     const limit = 'max-height: ' + maxHeight + 'px;';
     if (this.viewport.style !== limit) this.viewport.style = limit;
-    const naturalHeight = Math.ceil(this.content.get_preferred_height(width)[1]);
-    this.viewport.vscrollbar_policy =
-      naturalHeight > budget ? St.PolicyType.AUTOMATIC : St.PolicyType.NEVER;
+    const bodyHeight = Math.ceil(this.body.get_preferred_height(innerWidth)[1]);
+    const overflow = bodyHeight > budget - overhead;
+    this.viewport.vscrollbar_policy = overflow ? St.PolicyType.AUTOMATIC : St.PolicyType.NEVER;
+    const naturalHeight = overflow ? budget : Math.ceil(this.content.get_preferred_height(width)[1]);
     const height = Math.min(budget, naturalHeight);
     const nextLayout = [x.toFixed(2), y.toFixed(2), width, height].join('|');
     if (changed || nextLayout !== this.layoutKey) {
@@ -1448,6 +1579,8 @@ export class Notch {
     this.edit();
     this.activeMonitorLife?.close();
     this.activeMonitorLife = undefined;
+    this.nativeCalLife?.close();
+    this.nativeCalLife = undefined;
     this.syncPrivacyIndicator(false);
     this.life.close();
     for (const name of this.shortcuts) Main.wm.removeKeybinding(name);

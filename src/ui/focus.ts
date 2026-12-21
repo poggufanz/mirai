@@ -1,5 +1,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import type St from 'gi://St';
 import {Lifetime} from '../core/lifetime';
 import {formatTime} from '../core/format';
 import {Pomodoro} from '../core/timer';
@@ -8,6 +9,7 @@ import {pop, slideIn} from './compat';
 import {action, icon, iconButton, label, row, space, stack} from './widgets';
 
 const now = () => GLib.get_monotonic_time() / 1000;
+const presets = [15, 25, 45, 60] as const;
 
 export class Focus {
   readonly actor = stack('mirai-card mirai-control mirai-focus');
@@ -17,6 +19,9 @@ export class Focus {
   private stats = label('', 'mirai-caption');
   private rounds = label('', 'mirai-caption');
   private toggle = action('Start focus', () => this.play(), 'mirai-primary');
+  private extendBtn = action('+5m', () => this.extend(), 'mirai-chip');
+  private presetRow = row();
+  private dndBtn;
   private session: Pomodoro;
   private desktopNotifications?: Gio.Settings;
   private savedBanners?: boolean;
@@ -31,12 +36,42 @@ export class Focus {
       this.desktopNotifications = undefined;
     }
     this.session = this.newSession();
+    this.dndBtn = iconButton(
+      'Toggle Do Not Disturb',
+      'notifications-disabled-symbolic',
+      () => this.toggleManualDnd(),
+      'mirai-small',
+    );
+    this.dndBtn.visible = !!this.desktopNotifications;
+    if (this.desktopNotifications) {
+      this.life.signal(
+        this.desktopNotifications,
+        this.desktopNotifications.connect('changed::show-banners', () => this.syncDndButton()),
+      );
+    }
+    this.extendBtn.visible = false;
+    this.presetRow.add_style_class_name('mirai-preset-row');
+    for (const mins of presets) {
+      this.presetRow.add_child(
+        action(
+          mins + 'm',
+          () => {
+            if (this.session.timer.running) return;
+            this.session.phase = 'focus';
+            this.session.setFocusMinutes(mins);
+            this.draw();
+          },
+          'mirai-preset',
+        ),
+      );
+    }
     this.actor.add_child(
       row(
         icon('alarm-symbolic', 15),
         this.title,
         this.rounds,
         space(),
+        this.dndBtn,
         iconButton(
           'Skip',
           'media-skip-forward-symbolic',
@@ -57,9 +92,32 @@ export class Focus {
         ),
       ),
     );
-    this.actor.add_child(row(this.clock, space(), this.toggle));
+    this.actor.add_child(row(this.clock, space(), this.extendBtn, this.toggle));
+    this.actor.add_child(this.presetRow);
     this.actor.add_child(this.stats);
+    this.syncDndButton();
     this.draw();
+  }
+
+  private syncDndButton() {
+    if (!this.desktopNotifications) return;
+    const silenced = !this.desktopNotifications.get_boolean('show-banners');
+    this.dndBtn.checked = silenced;
+    this.dndBtn.accessible_name = silenced ? 'Do Not Disturb on · Turn off' : 'Turn on Do Not Disturb';
+  }
+
+  private toggleManualDnd() {
+    if (!this.desktopNotifications) return;
+    const current = this.desktopNotifications.get_boolean('show-banners');
+    this.savedBanners = undefined;
+    this.desktopNotifications.set_boolean('show-banners', !current);
+    this.syncDndButton();
+  }
+
+  private extend() {
+    this.session.timer.extend(300, now());
+    const running = this.draw();
+    this.changed(running ? this.clock.text : '');
   }
 
   private options() {
@@ -90,11 +148,16 @@ export class Focus {
       notif.set_boolean('show-banners', this.savedBanners);
       this.savedBanners = undefined;
     }
+    this.syncDndButton();
   }
 
   configure(key: string) {
     if (key === 'focus-dnd') {
       this.syncDnd(this.session.phase === 'focus' && this.session.timer.running);
+      return;
+    }
+    if (key === 'focus-goal' || key === 'focus-goal-text') {
+      this.draw();
       return;
     }
     if (key === 'enable-timer') {
@@ -154,7 +217,15 @@ export class Focus {
   draw() {
     const {phase, timer, progress, options} = this.session;
     const {remaining, running} = timer.snapshot(now());
-    const title = phase === 'focus' ? 'Focus' : phase === 'short' ? 'Short break' : 'Long break';
+    const goalText = this.planner.settings.get_string('focus-goal-text').trim();
+    const title =
+      phase === 'focus'
+        ? goalText
+          ? 'Focus · ' + goalText.slice(0, 14)
+          : 'Focus'
+        : phase === 'short'
+          ? 'Short break'
+          : 'Long break';
     const nextRounds = progress + ' / ' + options.rounds;
     if (this.title.text !== title) {
       this.title.text = title;
@@ -173,15 +244,28 @@ export class Focus {
           ? 'Start focus'
           : 'Start break';
     this.toggle.label = this.toggle.accessible_name = next;
+    this.extendBtn.visible = running;
+    this.presetRow.visible = !running && phase === 'focus';
+    if (this.presetRow.visible) {
+      const activeMin = Math.round(timer.duration / 60);
+      for (const [i, child] of this.presetRow.get_children().entries()) {
+        const w = child as St.Widget;
+        if (presets[i] === activeMin) w.add_style_class_name('mirai-primary');
+        else w.remove_style_class_name('mirai-primary');
+      }
+    }
     const nowDate = new Date();
     const daily = this.planner.getDaily(nowDate);
+    const goal = this.planner.settings.get_int('focus-goal');
     const weekMins = this.planner.getWeeklyMinutes(nowDate);
     this.stats.text =
       daily.minutes +
-      ' min today  ·  ' +
+      'm  ·  ' +
       daily.sessions +
-      (daily.sessions === 1 ? ' session' : ' sessions') +
-      (weekMins > daily.minutes ? '  ·  ' + weekMins + ' min / 7d' : '');
+      '/' +
+      goal +
+      ' goal' +
+      (weekMins > daily.minutes ? '  ·  ' + weekMins + 'm/7d' : '');
     return running;
   }
 

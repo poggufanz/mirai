@@ -3,7 +3,7 @@ export class FocusTimer {
   private left: number;
   private deadline: number | null = null;
 
-  constructor(readonly duration = 25 * 60) {
+  constructor(public duration = 25 * 60) {
     this.left = duration * 1000;
   }
 
@@ -18,6 +18,27 @@ export class FocusTimer {
   pause(now: number) {
     this.snapshot(now);
     this.deadline = null;
+  }
+
+  extend(seconds: number, now: number) {
+    const addMs = Math.max(0, Math.round(seconds * 1000));
+    const maxMs = 180 * 60 * 1000;
+    if (this.deadline !== null) {
+      const rem = Math.max(0, this.deadline - now);
+      const next = Math.min(maxMs, rem + addMs);
+      this.deadline = now + next;
+      this.left = next;
+    } else {
+      this.left = Math.min(maxMs, this.left + addMs);
+    }
+    this.duration = Math.max(this.duration, Math.ceil(this.left / 1000));
+  }
+
+  setDuration(seconds: number) {
+    const clean = Math.max(60, Math.min(180 * 60, Math.round(seconds)));
+    this.duration = clean;
+    this.deadline = null;
+    this.left = clean * 1000;
   }
 
   reset() {
@@ -44,6 +65,12 @@ export class Pomodoro {
 
   constructor(public options: Durations) {
     this.timer = new FocusTimer(options.focus * 60);
+  }
+
+  setFocusMinutes(minutes: number) {
+    const clean = Math.max(1, Math.min(180, Math.round(minutes)));
+    this.options = {...this.options, focus: clean};
+    if (this.phase === 'focus' && !this.timer.running) this.timer.setDuration(clean * 60);
   }
 
   advance(completed = true) {

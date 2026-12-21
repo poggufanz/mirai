@@ -19,7 +19,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import type {PopupMenu} from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Lifetime} from '../core/lifetime';
 import {motionAllowed, pop, slideIn} from './compat';
-import {button, center, icon, label} from './widgets';
+import {action, button, center, icon, iconButton, label} from './widgets';
 import type {MediaCard} from './media';
 import type {Destination} from '../core/pages';
 
@@ -38,8 +38,8 @@ export class DateBar {
   private row = new St.BoxLayout({x_expand: true, y_expand: true});
   private background = new St.DrawingArea({x_expand: true, y_expand: true});
   private life = new Lifetime();
-  private left = button('Shelf', () => this.press(this.leftTab), 'mirai-side');
-  private right = button('Media', () => this.press(this.rightTab), 'mirai-side');
+  private left = button('Shelf', () => this.press(this.leftTab, false), 'mirai-side');
+  private right = button('Media', () => this.press(this.rightTab, true), 'mirai-side');
   private utility = icon('folder-symbolic', 16);
   private music = icon('audio-x-generic-symbolic', 16);
   private time = label('', 'mirai-clock');
@@ -72,6 +72,7 @@ export class DateBar {
   private hudTitle = label('', 'mirai-label');
   private hudReadout = new St.BoxLayout({style_class: 'mirai-hud', y_align: center, x_align: center});
   private hudDetail = label('', 'mirai-caption');
+  private hudActions = new St.BoxLayout({style_class: 'mirai-row', y_align: center, visible: false});
   private meter = new BarLevel({y_align: center});
   private meetingBox = new St.BoxLayout({
     style_class: 'mirai-meeting-chip',
@@ -81,8 +82,10 @@ export class DateBar {
   });
   private meetingIcon = icon('camera-web-symbolic', 14);
   private meetingTitle = label('', 'mirai-label');
+  private meetingDismiss: St.Button;
   private meetingTime = label('', 'mirai-caption');
   private meetingLink = '';
+  private meetingLive = false;
   private meetingActive = false;
   private overlayClock = label('', 'mirai-fullscreen-clock');
   private dateInHost = true;
@@ -104,13 +107,22 @@ export class DateBar {
   constructor(
     private card: MediaCard,
     private open: (tab: Destination) => void,
+    private onDismissMeeting: () => void = () => {},
   ) {
     this.hudBox.add_child(this.hudIcon);
     this.hudBox.add_child(this.hudTitle);
     this.hudReadout.add_child(this.meter);
     this.hudReadout.add_child(this.hudDetail);
+    this.hudReadout.add_child(this.hudActions);
+    this.meetingDismiss = iconButton(
+      'Dismiss meeting chip',
+      'window-close-symbolic',
+      () => this.onDismissMeeting(),
+      'mirai-small',
+    );
     this.meetingBox.add_child(this.meetingIcon);
     this.meetingBox.add_child(this.meetingTitle);
+    this.meetingBox.add_child(this.meetingDismiss);
     this.meetingTitle.clutter_text.set_ellipsize(Pango.EllipsizeMode.END);
     this.meetingTime.visible = false;
     this.overlayClock.visible = false;
@@ -341,10 +353,10 @@ export class DateBar {
     this.right.sync_hover();
   }
 
-  private press(tab: Destination) {
+  private press(tab: Destination, isRight = false) {
     if (this.hud?.activate) this.hud.activate();
     else if (this.hud?.action) this.hud.action();
-    else if (this.meetingActive && tab === 'tasks' && this.meetingLink) {
+    else if (this.meetingActive && isRight && this.meetingLive && this.meetingLink) {
       try {
         Gio.AppInfo.launch_default_for_uri(this.meetingLink, null);
       } catch {
@@ -485,6 +497,7 @@ export class DateBar {
   ) {
     const showMeeting = !hud && !focus && !this.line.visible && !!meeting;
     this.meetingActive = showMeeting;
+    this.meetingLive = showMeeting && !!meeting?.live;
     this.meetingLink = showMeeting ? (meeting?.event.link ?? '') : '';
     this.meetingBox.visible = this.meetingTime.visible = showMeeting;
     this.ring.visible = !this.line.visible && !hud && !focus && !showMeeting && ring !== undefined;
@@ -524,7 +537,16 @@ export class DateBar {
       this.hudDetail.text = this.right.accessible_name = nextDetail;
       if (titleChanged) slideIn(this.hudTitle, 4, 190);
       if (detailChanged) pop(this.hudDetail, 1.045, 190);
-      this.meter.visible = hud.level !== undefined;
+      this.hudActions.destroy_all_children();
+      const hasActions = !!hud.actions?.length;
+      this.hudActions.visible = hasActions;
+      if (hasActions) {
+        for (const act of hud.actions!.slice(0, 2)) {
+          this.hudActions.add_child(action(act.label, () => act.invoke(), 'mirai-preset'));
+        }
+      }
+      this.hudDetail.visible = !hasActions;
+      this.meter.visible = !hasActions && hud.level !== undefined;
       if (this.meter.visible) this.meter.value = clamp(hud.level!, 0, 1);
       return;
     }
@@ -542,7 +564,7 @@ export class DateBar {
           ? 'Live · Join'
           : 'Live · ' + meeting.minutesLeft + 'm'
         : 'in ' + meeting.minutesLeft + 'm';
-      this.right.accessible_name = meeting.event.link ? 'Join meeting' : 'Open calendar';
+      this.right.accessible_name = meeting.live && meeting.event.link ? 'Join meeting' : 'Open calendar';
       this.leftTab = 'tasks';
       this.rightTab = 'tasks';
       return;

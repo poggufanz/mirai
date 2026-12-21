@@ -8,17 +8,19 @@ import Pango from 'gi://Pango';
 import {address} from '../core/channel';
 import {drawerWidth, fallbackTint, paint, trayHeight} from '../core/surface';
 import {
+  classifyClipboardItem,
   filterHistoryResult,
   isImageToken,
+  isUrlItem,
   mergeFiles,
   mergeFilesReport,
+  parseColorItem,
   remember,
   removeFile,
   selectFiles,
   validText,
-  type ClipboardData,
   type ClipboardImage,
-  type ShelfData,
+  type ClipboardKind,
   type SurfaceTone,
   type TrayMessage,
   type TrayUpdate,
@@ -28,17 +30,18 @@ const channel = GLib.getenv('MIRAI_CHANNEL');
 if (!channel) throw new Error('Mirai Shelf must be opened from the extension.');
 const connection = new Gio.SocketClient().connect(address(channel), null);
 const input = new Gio.DataInputStream({base_stream: connection.get_input_stream()});
-const line = input.read_line_utf8(null)[0];
-if (line === null) throw new Error('Mirai closed the Shelf connection.');
-const initial = JSON.parse(line) as ShelfData & ClipboardData;
-let files = mergeFiles([], initial.files);
-let {texts, history, enabled} = initial;
-let autoRemove = !!initial.autoRemove;
-let images: Record<string, ClipboardImage> = initial.images ?? {};
-let pinned = new Set<string>(initial.pinned ?? []);
-let paused = !!initial.paused;
-let canUndoClipboard = !!initial.canUndoClipboard;
-let showingHistory = Boolean(initial.showHistory && enabled);
+let files: string[] = [];
+let texts: string[] = [];
+let history: string[] = [];
+let enabled = false;
+let autoRemove = false;
+let images: Record<string, ClipboardImage> = {};
+let pinned = new Set<string>();
+let paused = false;
+let canUndoClipboard = false;
+let showingHistory = false;
+let activeKind: ClipboardKind = 'all';
+let initialized = false;
 let searchQuery = '';
 let searchTimer = 0;
 let copiedUntil = 0;
@@ -50,6 +53,11 @@ let anchor = '';
 let activeIndex = 0;
 let currentFiltered: string[] = [];
 const popovers = new Set<Gtk.Popover>();
+const thumbCache = new Map<string, Gdk.Texture>();
+let cachedShareTool: {cmd: string; uri: boolean} | null | undefined;
+let historyDomKey = '';
+let historyRowMap = new Map<string, Gtk.Box>();
+let historyEmptyZone: Gtk.Box | undefined;
 
 function cleanupPopovers() {
   for (const pop of popovers) {
@@ -93,15 +101,36 @@ function quickPreview(uri: string) {
 }
 
 function findShareTool(): {cmd: string; uri: boolean} | undefined {
+  if (cachedShareTool !== undefined) return cachedShareTool ?? undefined;
   for (const [cmd, uri] of [
     ['kdeconnect-handler', true],
     ['gsconnect', true],
     ['localsend', false],
     ['xdg-email', false],
   ] as const) {
-    if (GLib.find_program_in_path(cmd)) return {cmd, uri};
+    if (GLib.find_program_in_path(cmd)) {
+      cachedShareTool = {cmd, uri};
+      return cachedShareTool;
+    }
   }
+  cachedShareTool = null;
   return undefined;
+}
+
+function getThumb(path: string): Gdk.Texture | undefined {
+  const cached = thumbCache.get(path);
+  if (cached) return cached;
+  try {
+    const tex = Gdk.Texture.new_from_filename(path);
+    thumbCache.set(path, tex);
+    if (thumbCache.size > 64) {
+      const oldest = thumbCache.keys().next().value;
+      if (oldest !== undefined) thumbCache.delete(oldest);
+    }
+    return tex;
+  } catch {
+    return undefined;
+  }
 }
 
 function shareFile(uri: string) {
@@ -314,7 +343,7 @@ function theme(color = paint(fallbackTint, true).bottom, tone: SurfaceTone = 'da
     .drop-zone { border: 1px dashed rgba(255,255,255,0.2); padding: 8px 12px; }
   `);
 }
-theme(initial.surface, initial.tone);
+theme(paint(fallbackTint, false, 'sky-solid').bottom, 'light');
 Gtk.StyleContext.add_provider_for_display(win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8, css_classes: ['tray']});
 win.set_child(box);
@@ -384,13 +413,44 @@ const save = new Gtk.Button({
 add.append(editor);
 add.append(save);
 box.append(add);
+const searchRow = new Gtk.Box({spacing: 5, visible: false});
 const search = new Gtk.Entry({
   placeholder_text: 'Search history or /regex/…',
   hexpand: true,
-  visible: false,
   max_length: 120,
 });
-box.append(search);
+const filterKinds: readonly [ClipboardKind, string][] = [
+  ['all', 'All'],
+  ['text', 'Text'],
+  ['image', 'Images'],
+  ['link', 'Links'],
+  ['color', 'Colors'],
+];
+const filterBtn = new Gtk.Button({
+  label: 'All ▾',
+  tooltip_text: 'Filter clipboard by type',
+  css_classes: ['flat'],
+});
+const filterMenuBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 2});
+const filterPopover = new Gtk.Popover({child: filterMenuBox, has_arrow: false});
+filterPopover.set_parent(filterBtn);
+for (const [kind, labelText] of filterKinds) {
+  const item = new Gtk.Button({label: labelText, css_classes: ['flat']});
+  item.set_halign(Gtk.Align.FILL);
+  item.connect('clicked', () => {
+    filterPopover.popdown();
+    if (activeKind === kind) return;
+    activeKind = kind;
+    filterBtn.label = labelText + ' ▾';
+    activeIndex = 0;
+    draw();
+  });
+  filterMenuBox.append(item);
+}
+filterBtn.connect('clicked', () => filterPopover.popup());
+searchRow.append(search);
+searchRow.append(filterBtn);
+box.append(searchRow);
 
 const writeCancel = new Gio.Cancellable();
 const pendingWrites: Uint8Array[] = [];
@@ -448,7 +508,7 @@ function showText(text: string) {
 function updateActiveRow() {
   let idx = 0;
   for (let child = list.get_first_child(); child; child = child.get_next_sibling()) {
-    if (showingHistory && child.has_css_class('file')) {
+    if (showingHistory && child.visible && child.has_css_class('file')) {
       if (idx === activeIndex) {
         child.add_css_class('active');
         const adj = scroll.get_vadjustment();
@@ -504,7 +564,7 @@ function draw() {
   pauseBtn.visible = enabled && showingHistory;
   if (pauseBtn.active !== paused) pauseBtn.active = paused;
   pauseBtn.tooltip_text = paused ? 'Resume clipboard capture' : 'Pause clipboard capture';
-  search.visible = enabled && showingHistory;
+  searchRow.visible = enabled && showingHistory;
   multi.visible = !showingHistory;
   multi.sensitive = files.length > 0;
   add.visible = !showingHistory;
@@ -513,12 +573,12 @@ function draw() {
   const unpinnedCount = history.filter((item) => !pinned.has(item)).length;
   clear.sensitive = (showingHistory ? unpinnedCount : texts.length + files.length) > 0;
   const filtered = showingHistory
-    ? filterHistoryResult(history, searchQuery, images)
+    ? filterHistoryResult(history, searchQuery, images, activeKind)
     : {items: [] as string[], invalidRegex: false};
   const filteredHistory = filtered.items;
   currentFiltered = filteredHistory;
   activeIndex = filteredHistory.length ? Math.min(activeIndex, filteredHistory.length - 1) : 0;
-  const hasQuery = !!searchQuery.trim();
+  const hasQuery = !!searchQuery.trim() || activeKind !== 'all';
   caption.label =
     Date.now() < copiedUntil
       ? copiedText
@@ -537,25 +597,70 @@ function draw() {
           : files.length
             ? files.length + (files.length === 1 ? ' file' : ' files') + ' · Drag to copy'
             : 'Drop files or text';
-  while (list.get_first_child()) list.remove(list.get_first_child()!);
-  const items = showingHistory ? filteredHistory : texts;
-  if (!items.length && (showingHistory || !files.length)) {
-    const zone = new Gtk.Box({spacing: 10, css_classes: ['drop-zone'], vexpand: true});
-    zone.append(
-      new Gtk.Image({
-        icon_name: showingHistory ? 'edit-paste-symbolic' : 'folder-drag-accept-symbolic',
-        pixel_size: 22,
-      }),
-    );
-    zone.append(
-      new Gtk.Label({
-        label: showingHistory
-          ? searchQuery.trim()
+  if (showingHistory) {
+    const nextDomKey = JSON.stringify([history, [...pinned], Object.keys(images)]);
+    if (nextDomKey === historyDomKey && historyRowMap.size === history.length) {
+      const visibleSet = new Set(filteredHistory);
+      for (const [val, rowWidget] of historyRowMap) {
+        rowWidget.visible = visibleSet.has(val);
+      }
+      if (historyEmptyZone) {
+        historyEmptyZone.visible = filteredHistory.length === 0;
+        const msg = historyEmptyZone.get_last_child();
+        if (msg instanceof Gtk.Label) {
+          msg.label = hasQuery
             ? 'No matching clipboard entries'
             : paused
               ? 'Clipboard capture is paused'
-              : 'Copied text or images appear here'
-          : 'Files stay in their original locations',
+              : 'Copied text or images appear here';
+        }
+      }
+      updateActiveRow();
+      return;
+    }
+    historyDomKey = nextDomKey;
+    historyRowMap.clear();
+    while (list.get_first_child()) list.remove(list.get_first_child()!);
+    historyEmptyZone = new Gtk.Box({
+      spacing: 10,
+      css_classes: ['drop-zone'],
+      vexpand: true,
+      visible: filteredHistory.length === 0,
+    });
+    historyEmptyZone.append(new Gtk.Image({icon_name: 'edit-paste-symbolic', pixel_size: 22}));
+    historyEmptyZone.append(
+      new Gtk.Label({
+        label: hasQuery
+          ? 'No matching clipboard entries'
+          : paused
+            ? 'Clipboard capture is paused'
+            : 'Copied text or images appear here',
+        xalign: 0,
+        css_classes: ['caption'],
+        ellipsize: Pango.EllipsizeMode.END,
+      }),
+    );
+    list.append(historyEmptyZone);
+    const visibleSet = new Set(filteredHistory);
+    history.forEach((text, idx) => {
+      const built = card(text, false, idx);
+      built.visible = visibleSet.has(text);
+      historyRowMap.set(text, built);
+    });
+    updateActiveRow();
+    return;
+  }
+  historyDomKey = '';
+  historyRowMap.clear();
+  historyEmptyZone = undefined;
+  while (list.get_first_child()) list.remove(list.get_first_child()!);
+  const items = texts;
+  if (!items.length && !files.length) {
+    const zone = new Gtk.Box({spacing: 10, css_classes: ['drop-zone'], vexpand: true});
+    zone.append(new Gtk.Image({icon_name: 'folder-drag-accept-symbolic', pixel_size: 22}));
+    zone.append(
+      new Gtk.Label({
+        label: 'Files stay in their original locations',
         xalign: 0,
         css_classes: ['caption'],
         ellipsize: Pango.EllipsizeMode.END,
@@ -563,7 +668,7 @@ function draw() {
     );
     list.append(zone);
   }
-  if (!showingHistory) for (const uri of files) card(uri, true, -1);
+  for (const uri of files) card(uri, true, -1);
   items.forEach((text, idx) => card(text, false, idx));
 }
 
@@ -611,25 +716,42 @@ function card(value: string, file: boolean, rowIdx: number) {
         : 'Copy text',
   });
   const contents = new Gtk.Box({spacing: 7});
+  const colorVal = !file && showingHistory && !imgMeta ? parseColorItem(value) : undefined;
   if (imgMeta) {
-    try {
-      const texture = Gdk.Texture.new_from_filename(imgMeta.path);
+    const texture = getThumb(imgMeta.path);
+    if (texture) {
       const pic = Gtk.Picture.new_for_paintable(texture);
       pic.set_size_request(40, 26);
       pic.set_content_fit(Gtk.ContentFit.COVER);
       pic.add_css_class('thumb');
       contents.append(pic);
-    } catch {
+    } else {
       contents.append(Gtk.Image.new_from_icon_name('image-x-generic-symbolic'));
     }
+  } else if (colorVal) {
+    const swatch = new Gtk.DrawingArea({content_width: 14, content_height: 14, valign: Gtk.Align.CENTER});
+    const parsed = new Gdk.RGBA();
+    if (parsed.parse(colorVal)) {
+      swatch.set_draw_func((_area, cr, w, h) => {
+        cr.setSourceRGBA(parsed.red, parsed.green, parsed.blue, parsed.alpha);
+        cr.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, Math.PI * 2);
+        cr.fill();
+      });
+      contents.append(swatch);
+    } else {
+      contents.append(Gtk.Image.new_from_icon_name('color-select-symbolic'));
+    }
   } else {
+    const itemKind = !file && showingHistory ? classifyClipboardItem(value, images) : 'text';
     const icon = file
       ? selected.has(value)
         ? 'object-select-symbolic'
         : 'text-x-generic-symbolic'
       : showingHistory && pinned.has(value)
         ? 'view-pin-symbolic'
-        : 'edit-copy-symbolic';
+        : itemKind === 'link'
+          ? 'web-browser-symbolic'
+          : 'edit-copy-symbolic';
     contents.append(Gtk.Image.new_from_icon_name(icon));
   }
   contents.append(label);
@@ -674,6 +796,32 @@ function card(value: string, file: boolean, rowIdx: number) {
     menuActions.push(['Remove', removeItem]);
     attachContextMenu(row, menuActions);
   } else if (showingHistory) {
+    if (imgMeta) {
+      const ocrBtn = new Gtk.Button({
+        icon_name: 'camera-photo-symbolic',
+        tooltip_text: 'Extract text (OCR)',
+        css_classes: ['flat'],
+      });
+      ocrBtn.connect('clicked', () => {
+        send({ocrImage: value});
+        flashCopied('Running OCR…');
+      });
+      row.append(ocrBtn);
+    } else if (isUrlItem(value)) {
+      const linkBtn = new Gtk.Button({
+        icon_name: 'external-link-symbolic',
+        tooltip_text: 'Open link',
+        css_classes: ['flat'],
+      });
+      linkBtn.connect('clicked', () => {
+        try {
+          Gio.AppInfo.launch_default_for_uri(value.trim(), null);
+        } catch {
+          flashCopied('Could not open link');
+        }
+      });
+      row.append(linkBtn);
+    }
     const isPinned = pinned.has(value);
     const pinBtn = new Gtk.ToggleButton({
       icon_name: 'view-pin-symbolic',
@@ -776,6 +924,7 @@ function card(value: string, file: boolean, rowIdx: number) {
   });
   button.add_controller(drag);
   list.append(row);
+  return row;
 }
 
 multi.connect('toggled', () => {
@@ -799,6 +948,8 @@ switcher.connect('clicked', () => {
   if (!showingHistory) {
     searchQuery = '';
     search.text = '';
+    activeKind = 'all';
+    filterBtn.label = 'All ▾';
   }
   draw();
   if (showingHistory) search.grab_focus();
@@ -931,6 +1082,8 @@ win.connect('close-request', () => {
 function shutdown() {
   closing = true;
   cleanupPopovers();
+  filterPopover.popdown();
+  filterPopover.unparent();
   writeCancel.cancel();
   clearSearchTimer();
   clearUndo();
@@ -982,6 +1135,22 @@ function read(control: Gio.DataInputStream) {
           if (showingHistory) redraw = true;
         }
       }
+      if (next.files !== undefined) {
+        files = mergeFiles([], next.files);
+        redraw = true;
+      }
+      if (next.texts !== undefined) {
+        texts = next.texts;
+        redraw = true;
+      }
+      if (next.historyAdded !== undefined) {
+        history = [next.historyAdded, ...history.filter((i) => i !== next.historyAdded)];
+        if (showingHistory) redraw = true;
+      }
+      if (next.historyRemoved !== undefined) {
+        history = history.filter((i) => i !== next.historyRemoved);
+        if (showingHistory) redraw = true;
+      }
       if (next.history !== undefined) {
         history = next.history;
         if (showingHistory) redraw = true;
@@ -995,8 +1164,17 @@ function read(control: Gio.DataInputStream) {
         redraw = true;
         forceHistory = true;
       }
-      if (redraw) draw();
-      if (forceHistory) search.grab_focus();
+      if (!initialized) {
+        initialized = true;
+        draw();
+        const x11Time = Number(GLib.getenv('MIRAI_X11_TIME'));
+        if (x11Time) win.present_with_time(x11Time);
+        else win.present();
+        if (showingHistory) search.grab_focus();
+      } else {
+        if (redraw) draw();
+        if (forceHistory) search.grab_focus();
+      }
       read(control);
     } catch {
       shutdown();
@@ -1004,9 +1182,4 @@ function read(control: Gio.DataInputStream) {
   });
 }
 read(input);
-draw();
-const x11Time = Number(GLib.getenv('MIRAI_X11_TIME'));
-if (x11Time) win.present_with_time(x11Time);
-else win.present();
-if (showingHistory) search.grab_focus();
 loop.run();

@@ -9,11 +9,15 @@ import {
   decodeNotes,
   filterNotes,
   moon,
+  overdueTasks,
   parseDate,
+  parseNoteLines,
   shift,
   sortedTasks,
+  toggleChecklistLine,
   type QuickNote,
 } from '../core/agenda';
+import {CameraMirror} from '../core/mirror';
 import {formatTemp} from '../core/weather';
 import {Lifetime} from '../core/lifetime';
 import {isLightAppearance, normalizeAppearance} from '../core/surface';
@@ -53,10 +57,16 @@ export class Dashboard {
   private glance = row();
   private overview = stack('mirai-today');
   private setupCard = stack('mirai-card mirai-setup-banner');
+  private mirrorCard = stack('mirai-card mirai-detail mirai-mirror-card');
+  private mirrorIcon = new St.Icon({icon_name: 'camera-web-symbolic', icon_size: 140, style_class: 'mirai-mirror-frame'});
+  private mirrorStatus = label('', 'mirai-caption');
+  private mirror?: CameraMirror;
+  private mirrorOpen = false;
   private detailView = stack();
   private detail?: Widget;
   private setupStep: number | null = null;
   private editing = false;
+  private notePreview = false;
   private section?: HubSection;
   private lastWater?: number;
   private notifFilter = '';
@@ -76,20 +86,73 @@ export class Dashboard {
     private preferences: () => void,
     private focus: (entry?: St.Entry) => void,
     private peripherals: () => PeripheralBattery[] = () => [],
+    private path = '',
   ) {
     this.controls.add_child(this.pomodoro.actor);
     this.controls.add_child(this.waterCard);
     this.controls.add_style_class_name('mirai-pair');
     this.glance.add_style_class_name('mirai-pair');
+    this.mirrorCard.visible = false;
     for (const actor of [
       this.controls,
       this.prayerCard,
+      this.setupCard,
+      this.mirrorCard,
       this.glance,
       this.overview,
-      this.setupCard,
       this.detailView,
     ])
       this.actor.add_child(actor);
+  }
+
+  stopMirror() {
+    if (!this.mirrorOpen && !this.mirror?.active) return;
+    this.mirrorOpen = false;
+    this.mirror?.stop();
+    this.mirrorCard.visible = false;
+    this.mirrorCard.destroy_all_children();
+  }
+
+  toggleMirror() {
+    if (this.mirrorOpen) {
+      this.stopMirror();
+      this.resize();
+      return;
+    }
+    this.mirrorOpen = true;
+    this.mirror ??= new CameraMirror(
+      this.path,
+      (frame) => {
+        if (!this.mirrorOpen) return;
+        this.mirrorIcon.set_gicon(frame);
+        this.mirrorStatus.text = 'Live mirror · flipped';
+      },
+      (msg) => {
+        if (!this.mirrorOpen) return;
+        this.mirrorStatus.text = msg;
+      },
+    );
+    this.mirrorCard.destroy_all_children();
+    this.mirrorIcon = new St.Icon({
+      icon_name: 'camera-web-symbolic',
+      icon_size: 140,
+      style_class: 'mirai-mirror-frame',
+      x_align: center,
+    });
+    this.mirrorStatus = label('Starting camera…', 'mirai-caption');
+    this.mirrorCard.add_child(
+      row(
+        icon('camera-web-symbolic', 14),
+        label('Camera mirror', 'mirai-label'),
+        space(),
+        this.mirrorStatus,
+        iconButton('Close mirror', 'window-close-symbolic', () => this.toggleMirror(), 'mirai-small'),
+      ),
+    );
+    this.mirrorCard.add_child(this.mirrorIcon);
+    this.mirrorCard.visible = true;
+    this.mirror.start();
+    this.resize();
   }
 
   private enabled(id: Activity) {
@@ -101,6 +164,10 @@ export class Dashboard {
   }
 
   escape() {
+    if (this.mirrorOpen) {
+      this.toggleMirror();
+      return true;
+    }
     if (this.setupStep !== null) {
       this.setupStep = null;
       this.draw();
@@ -121,7 +188,8 @@ export class Dashboard {
     this.resize();
   }
 
-  private showSetup(step: number) {
+  showSetup(step: number) {
+    this.stopMirror();
     this.setupStep = step;
     this.section = undefined;
     this.detail = undefined;
@@ -131,12 +199,15 @@ export class Dashboard {
   }
 
   show(section?: HubSection) {
+    this.stopMirror();
     if (this.editing) this.flushNote?.();
     const previous = this.section;
     const hadDetail = !!this.detail || this.setupStep !== null;
     this.editing = false;
+    this.notePreview = false;
     this.setupStep = null;
     this.noteLife.cancel('autosave');
+    this.noteLife.cancel('note-search');
     this.flushNote = undefined;
     this.section = section;
     this.detail = undefined;
@@ -147,7 +218,7 @@ export class Dashboard {
     this.resize();
   }
 
-  draw() {
+  draw(domain: 'all' | 'power' | 'weather' | 'clock' = 'all') {
     if (this.section && !this.enabled(this.section)) {
       if (this.editing) this.focus();
       this.section = undefined;
@@ -155,6 +226,12 @@ export class Dashboard {
     }
     if (this.editing) return;
     if (this.detail && !this.enabled('widgets')) this.detail = undefined;
+    if (domain === 'power' || domain === 'weather') {
+      const s = this.planner.settings;
+      const pair = widgetPair(s.get_string('widget-left'), s.get_string('widget-right'));
+      const target: Widget = domain === 'power' ? 'battery' : 'weather';
+      if (this.detail !== target && !(this.enabled('widgets') && pair.includes(target))) return;
+    }
     for (const item of [this.actor, this.prayerCard, this.detailView]) {
       item.remove_all_transitions();
       item.opacity = 255;
@@ -201,7 +278,7 @@ export class Dashboard {
     if (this.glance.visible) this.widgets(now);
     if (this.overview.visible) this.todaySummary(now);
     if (this.setupCard.visible) {
-      const text = singleLine('Setup guide · Lyrics, Clipboard, Weather & Privacy', 'mirai-caption');
+      const text = singleLine('Welcome · Setup guide (reopen anytime in Preferences)', 'mirai-caption');
       text.x_expand = true;
       this.setupCard.add_child(
         row(
@@ -269,7 +346,11 @@ export class Dashboard {
       body.add_child(styleRow);
     } else if (step === 1) {
       toggleRow('enable-lyrics', 'Synced lyrics', 'Look up lyrics via LRCLIB');
-      toggleRow('enable-clipboard', 'Clipboard history', 'Persist text and images locally');
+      toggleRow(
+        'enable-clipboard',
+        'Clipboard history',
+        'Persist text and images locally (turning off clears stored data)',
+      );
       toggleRow('enable-weather', 'Local weather', 'Show MET Norway forecasts in Hub');
       toggleRow('focus-dnd', 'Do Not Disturb in Focus', 'Mute banners while focusing');
     } else {
@@ -320,15 +401,19 @@ export class Dashboard {
         };
       }
       case 'tasks': {
+        const todayKey = day(now);
         const week = calendarDays(now, false).map(day);
         const tasks = this.planner.tasks.filter((t) => week.includes(t.date));
-        const count = tasks.filter((t) => !t.done && t.date === day(now)).length;
-        const upcoming = sortedTasks(tasks, day(now), false).find((t) => !t.done);
+        const overdue = overdueTasks(this.planner.tasks, todayKey);
+        const count = tasks.filter((t) => !t.done && t.date === todayKey).length;
+        const upcoming = sortedTasks(tasks, todayKey, false).find((t) => !t.done);
         return {
-          main: count + ' today',
-          sub: upcoming
-            ? (upcoming.start ? upcoming.start + '  ' : '') + upcoming.title
-            : tasks.filter((t) => t.done).length + ' completed this week',
+          main: overdue.length ? count + ' today · ' + overdue.length + ' late' : count + ' today',
+          sub: overdue.length
+            ? 'Overdue: ' + overdue[0].title
+            : upcoming
+              ? (upcoming.start ? upcoming.start + '  ' : '') + upcoming.title
+              : tasks.filter((t) => t.done).length + ' completed this week',
           icon: 'view-list-symbolic',
           page: 'tasks',
         };
@@ -474,6 +559,46 @@ export class Dashboard {
         content.add_child(dailyList);
       }
     }
+    if (id === 'world') {
+      const zones = ['world-zone-one', 'world-zone-two'].map((k) => this.planner.settings.get_string(k));
+      for (const z of zones) {
+        const text = worldClock(now, z);
+        content.add_child(
+          row(
+            label(text, 'mirai-caption'),
+            space(),
+            iconButton('Copy ' + text, 'edit-copy-symbolic', () => copy(text), 'mirai-small'),
+          ),
+        );
+      }
+    } else if (id === 'countdown') {
+      const quickRow = row(label('Quick set', 'mirai-caption'), space());
+      const applyTarget = (name: string, dateVal: string) => {
+        this.planner.settings.set_string('countdown-name', name);
+        this.planner.settings.set_string('countdown-date', dateVal);
+        this.draw();
+        this.resize();
+      };
+      quickRow.add_child(action('New Year', () => applyTarget('New Year', ''), 'mirai-preset'));
+      quickRow.add_child(action('+7d', () => applyTarget('In 7 days', day(shift(now, 7))), 'mirai-preset'));
+      quickRow.add_child(action('+30d', () => applyTarget('In 30 days', day(shift(now, 30))), 'mirai-preset'));
+      content.add_child(quickRow);
+    } else if (id === 'battery') {
+      const extras = this.peripherals();
+      for (const dev of extras) {
+        const bar = new BarLevel({x_expand: true, y_align: center});
+        bar.add_style_class_name('mirai-water-meter');
+        bar.value = clamp(dev.percent / 100, 0, 1);
+        content.add_child(row(icon(dev.icon, 14), label(dev.name, 'mirai-caption'), bar, label(dev.percent + '%', 'mirai-caption')));
+      }
+    } else if (id === 'moon') {
+      const phase = moon(now);
+      const bar = new BarLevel({x_expand: true, y_align: center});
+      bar.add_style_class_name('mirai-water-meter');
+      bar.value = clamp(phase.light / 100, 0, 1);
+      content.add_child(row(label('Illumination', 'mirai-caption'), bar, label(phase.light + '%', 'mirai-caption')));
+      content.add_child(label('Lunar day ' + Math.round(phase.age * 29.53) + ' of 29.5', 'mirai-caption'));
+    }
     if (tile.more) content.add_child(label(tile.more, 'mirai-muted', true));
     view.add_child(content);
     const footer = row(space());
@@ -533,8 +658,9 @@ export class Dashboard {
     contents.add_child(row(label('Today'), label(date, 'mirai-muted'), space()));
     contents.add_child(singleLine(summary, 'mirai-muted'));
     const link = listButton('Today', () => this.show('today'), row(contents, icon('go-next-symbolic', 14)));
+    const mirrorBtn = iconButton('Camera mirror', 'camera-web-symbolic', () => this.toggleMirror(), 'mirai-chip');
     const noteButton = iconButton('Note', 'document-edit-symbolic', () => this.note(), 'mirai-chip');
-    this.overview.add_child(row(link, noteButton));
+    this.overview.add_child(row(link, mirrorBtn, noteButton));
   }
 
   private today(now: Date) {
@@ -553,17 +679,47 @@ export class Dashboard {
       ),
     );
     const list = stack('mirai-list');
+    const renderNoteBlock = (raw: string, title?: string, pinned?: boolean) => {
+      const lines = parseNoteLines(raw);
+      const hasRich = !!title || !!pinned || lines.some((l) => l.kind !== 'text');
+      if (!hasRich) {
+        list.add_child(label(raw, 'mirai-note', true));
+        return;
+      }
+      const box = stack('mirai-note');
+      if (title || pinned) {
+        const head = row();
+        if (pinned) head.add_child(icon('view-pin-symbolic', 12));
+        head.add_child(label(title || 'Pinned note', 'mirai-label', true));
+        box.add_child(head);
+      }
+      for (const line of lines.slice(0, 8)) {
+        if (!line.text && line.kind === 'text') continue;
+        const prefix =
+          line.kind === 'check' ? (line.checked ? '☑ ' : '☐ ') : line.kind === 'bullet' ? '• ' : '';
+        box.add_child(label(prefix + line.text, line.kind === 'heading' ? 'mirai-label' : 'mirai-muted', true));
+      }
+      list.add_child(box);
+    };
     const note = this.planner.settings.get_string('note');
-    if (note) list.add_child(label(note, 'mirai-note', true));
-    for (const extra of decodeNotes(this.planner.settings.get_string('notes'))) {
+    if (note) renderNoteBlock(note);
+    for (const {note: extra} of filterNotes(decodeNotes(this.planner.settings.get_string('notes')), '')) {
       if (!extra.text && !extra.title) continue;
-      if (extra.title) {
-        const box = stack('mirai-note');
-        box.add_child(label(extra.title, 'mirai-label', true));
-        if (extra.text) box.add_child(label(extra.text, 'mirai-muted', true));
-        list.add_child(box);
-      } else {
-        list.add_child(label(extra.text, 'mirai-note', true));
+      renderNoteBlock(extra.text, extra.title, extra.pinned);
+    }
+    const late = showTasks ? overdueTasks(this.planner.tasks, day(now)) : [];
+    if (late.length) {
+      list.add_child(label('Overdue · ' + late.length, 'mirai-error'));
+      for (const item of late.slice(0, 5)) {
+        const goto = () => this.open('tasks', day(now));
+        list.add_child(
+          listButton(
+            item.title,
+            goto,
+            row(singleLine(item.title, 'mirai-label'), label(item.date, 'mirai-error')),
+            'mirai-agenda-row',
+          ),
+        );
       }
     }
     list.add_child(label('Next seven days', 'mirai-muted'));
@@ -698,8 +854,7 @@ export class Dashboard {
     const initial = safeIndex === 0 ? s.get_string('note') : currentExtra!.text;
     const initialTitle = currentExtra?.title ?? '';
     this.detailView.destroy_all_children();
-    // Keep body editor as the first St.Entry in detailView.
-    const editor = entry('Write a note', initial, 3000);
+    const editor = entry('Write a note (supports # Heading, - item, - [ ] task)', initial, 3000);
     editor.clutter_text.set_single_line_mode(false);
     editor.clutter_text.set_line_wrap(true);
     editor.add_style_class_name('mirai-note-editor');
@@ -728,8 +883,10 @@ export class Dashboard {
     });
     const close = () => {
       this.noteLife.cancel('autosave');
+      this.noteLife.cancel('note-search');
       persist();
       this.flushNote = undefined;
+      this.notePreview = false;
       this.focus();
       this.show('today');
     };
@@ -775,6 +932,7 @@ export class Dashboard {
         ),
       );
     }
+    let undoBar: St.BoxLayout | undefined;
     if (safeIndex > 0 && currentExtra) {
       header.add_child(
         iconButton(
@@ -791,7 +949,10 @@ export class Dashboard {
               this.deletedNoteUndo = {item: removed, index: safeIndex - 1};
               this.noteLife.after('note-undo', 6000, () => {
                 this.deletedNoteUndo = undefined;
-                if (this.editing) this.note(0);
+                if (undoBar) {
+                  undoBar.visible = false;
+                  this.resize();
+                }
               });
             }
             this.note(0);
@@ -803,7 +964,7 @@ export class Dashboard {
     header.add_child(action('Save', close, 'mirai-primary'));
     this.detailView.add_child(header);
     if (this.deletedNoteUndo) {
-      const undoBar = row(
+      undoBar = row(
         label('Note deleted', 'mirai-caption'),
         space(),
         action(
@@ -823,9 +984,10 @@ export class Dashboard {
         ),
       );
       undoBar.add_style_class_name('mirai-card');
+      undoBar.add_style_class_name('mirai-undo-bar');
       this.detailView.add_child(undoBar);
     }
-    this.detailView.add_child(editor);
+    // For titled extra notes, place title above body; Main note (safeIndex === 0) keeps editor first.
     if (safeIndex > 0) {
       titleEntry = entry('Optional title', initialTitle, 120);
       titleEntry.clutter_text.connect('text-changed', () => {
@@ -833,22 +995,99 @@ export class Dashboard {
       });
       this.detailView.add_child(titleEntry);
     }
+    const insertPrefix = (prefix: string) => {
+      const cur = editor.text;
+      editor.text = cur && !cur.endsWith('\n') ? cur + '\n' + prefix : cur + prefix;
+      editor.clutter_text.set_cursor_position(-1);
+      this.noteLife.after('autosave', 200, persist);
+    };
+    const previewList = stack('mirai-list');
+    const previewScroll = scrollable(previewList, 118);
+    previewScroll.visible = this.notePreview;
+    editor.visible = !this.notePreview;
+    const renderPreview = () => {
+      previewList.destroy_all_children();
+      const lines = parseNoteLines(editor.text);
+      if (!editor.text.trim()) {
+        previewList.add_child(label('Empty note.', 'mirai-caption'));
+        return;
+      }
+      for (const line of lines) {
+        if (line.kind === 'check') {
+          previewList.add_child(
+            listButton(
+              line.text || 'Toggle item',
+              () => {
+                editor.text = toggleChecklistLine(editor.text, line.lineIndex);
+                persist();
+                renderPreview();
+              },
+              row(
+                icon(line.checked ? 'checkbox-checked-symbolic' : 'checkbox-symbolic', 14),
+                label(line.text || 'Task', line.checked ? 'mirai-muted' : 'mirai-label', true),
+              ),
+              'mirai-agenda-row',
+            ),
+          );
+        } else if (line.kind === 'heading') {
+          previewList.add_child(label(line.text, 'mirai-title', true));
+        } else if (line.kind === 'bullet') {
+          previewList.add_child(label('• ' + line.text, 'mirai-label', true));
+        } else if (line.text) {
+          previewList.add_child(label(line.text, 'mirai-muted', true));
+        }
+      }
+    };
+    if (this.notePreview) renderPreview();
+    const previewToggle = action(
+      this.notePreview ? 'Edit' : 'Preview',
+      () => {
+        this.notePreview = !this.notePreview;
+        editor.visible = !this.notePreview;
+        previewScroll.visible = this.notePreview;
+        previewToggle.label = this.notePreview ? 'Edit' : 'Preview';
+        if (this.notePreview) renderPreview();
+        else this.focus(editor);
+        this.resize();
+      },
+      'mirai-preset',
+    );
+    const formatBar = row(
+      action('H', () => insertPrefix('# '), 'mirai-preset'),
+      action('•', () => insertPrefix('- '), 'mirai-preset'),
+      action('☑', () => insertPrefix('- [ ] '), 'mirai-preset'),
+      space(),
+      previewToggle,
+    );
+    this.detailView.add_child(editor);
+    this.detailView.add_child(previewScroll);
+    this.detailView.add_child(formatBar);
     if (extras.length > 0) {
       const searchEntry = entry('Search notes…', this.noteQuery, 120);
       searchEntry.add_style_class_name('mirai-note-search');
       const noteList = stack('mirai-list');
+      const mainText = s.get_string('note');
+      const mainLower = ('main note ' + mainText).toLowerCase();
+      const precomputed = extras
+        .map((item, extraIdx) => ({
+          extraIdx,
+          note: item,
+          haystack: ((item.title ?? '') + ' ' + item.text).toLowerCase(),
+        }))
+        .sort((a, b) => Number(!!b.note.pinned) - Number(!!a.note.pinned) || b.note.updated - a.note.updated);
       const renderNoteList = () => {
         noteList.destroy_all_children();
         const needle = this.noteQuery.trim().toLowerCase();
-        const mainText = s.get_string('note');
-        if (!needle || 'main note'.includes(needle) || mainText.toLowerCase().includes(needle)) {
+        let shown = 0;
+        if (!needle || mainLower.includes(needle)) {
           const title = (mainText.replace(/\s+/g, ' ').trim() || 'Main note').slice(0, 36);
           noteList.add_child(
             action(title, () => this.note(0), safeIndex === 0 ? 'mirai-chip mirai-primary' : 'mirai-chip'),
           );
+          shown++;
         }
-        const filtered = filterNotes(extras, this.noteQuery);
-        for (const {index: extraIdx, note: item} of filtered) {
+        for (const {extraIdx, note: item, haystack} of precomputed) {
+          if (needle && !haystack.includes(needle)) continue;
           const labelText = (
             (item.pinned ? '★ ' : '') +
             (item.title?.trim() || item.text.replace(/\s+/g, ' ').trim() || 'Note ' + (extraIdx + 2))
@@ -860,18 +1099,20 @@ export class Dashboard {
               safeIndex === extraIdx + 1 ? 'mirai-chip mirai-primary' : 'mirai-chip',
             ),
           );
+          shown++;
         }
+        if (!shown) noteList.add_child(label('No matching notes.', 'mirai-caption'));
       };
       renderNoteList();
       searchEntry.clutter_text.connect('text-changed', () => {
         this.noteQuery = searchEntry.text;
-        renderNoteList();
+        this.noteLife.after('note-search', 150, renderNoteList);
       });
       this.detailView.add_child(searchEntry);
-      this.detailView.add_child(scrollable(noteList, 72));
+      this.detailView.add_child(scrollable(noteList, 108));
     }
     this.resize();
-    this.focus(editor);
+    if (!this.notePreview) this.focus(editor);
   }
 
   private water(now: Date) {
@@ -998,6 +1239,9 @@ export class Dashboard {
   }
 
   destroy() {
+    this.stopMirror();
+    this.mirror?.destroy();
+    this.mirror = undefined;
     this.flushNote?.();
     this.flushNote = undefined;
     this.noteLife.close();

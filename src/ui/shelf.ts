@@ -23,7 +23,8 @@ export class QuickShelf {
   private life = new Lifetime();
   private tray?: Lifetime;
   private channel?: TrayChannel;
-  private history = new ClipboardHistory(() => this.updateTray('history'));
+  private history: ClipboardHistory;
+  private lastHistoryVersion = -1;
   private window?: Meta.Window;
   private files: string[] = [];
   private texts: string[] = [];
@@ -67,7 +68,12 @@ export class QuickShelf {
     private close: () => void,
     private resize: () => void,
     private onJoin: (joined: boolean) => void = () => {},
+    private onOcrImage: (bytes: Uint8Array) => void = () => {},
   ) {
+    this.history = new ClipboardHistory(
+      () => this.updateTray('history'),
+      () => this.settings.get_string('clipboard-ignored-apps'),
+    );
     this.ocrButton = listButton(
       'Smart OCR',
       ocr,
@@ -280,17 +286,34 @@ export class QuickShelf {
     const showHistory = this.wantHistory;
     this.wantHistory = false;
     if (kind === 'history') {
-      this.channel.send({
-        enabled: this.history.enabled,
-        history: this.history.ordered,
-        pinned: this.history.pinned,
-        images: this.history.imageRecord,
-        paused: this.history.paused,
-        canUndoClipboard: this.history.canUndo,
-        showHistory,
-      });
+      const delta = this.history.lastDelta;
+      const canDelta = this.lastHistoryVersion >= 0 && !!delta && (!!delta.added || !!delta.removed);
+      this.lastHistoryVersion = this.history.version;
+      this.channel.send(
+        canDelta
+          ? {
+              enabled: this.history.enabled,
+              ...(delta.added ? {historyAdded: delta.added} : {}),
+              ...(delta.removed ? {historyRemoved: delta.removed} : {}),
+              pinned: this.history.pinned,
+              paused: this.history.paused,
+              canUndoClipboard: this.history.canUndo,
+              showHistory,
+            }
+          : {
+              enabled: this.history.enabled,
+              history: this.history.ordered,
+              pinned: this.history.pinned,
+              images: this.history.imageRecord,
+              paused: this.history.paused,
+              canUndoClipboard: this.history.canUndo,
+              showHistory,
+            },
+      );
       return;
     }
+    const sendHistory = this.lastHistoryVersion !== this.history.version;
+    this.lastHistoryVersion = this.history.version;
     this.channel.send({
       surface: this.surface,
       tone: this.tone,
@@ -298,9 +321,13 @@ export class QuickShelf {
       texts: this.texts,
       autoRemove: this.settings.get_boolean('shelf-auto-remove'),
       enabled: this.history.enabled,
-      history: this.history.ordered,
-      pinned: this.history.pinned,
-      images: this.history.imageRecord,
+      ...(sendHistory
+        ? {
+            history: this.history.ordered,
+            pinned: this.history.pinned,
+            images: this.history.imageRecord,
+          }
+        : {}),
       paused: this.history.paused,
       canUndoClipboard: this.history.canUndo,
       showHistory,
@@ -328,6 +355,14 @@ export class QuickShelf {
             this.close();
             if (this.settings.get_boolean('clipboard-paste')) this.pasteToFocused();
           }
+        });
+      }
+    } else if ('ocrImage' in message) {
+      const meta = this.history.imageMeta(message.ocrImage);
+      if (meta) {
+        void readFileBytes(meta.path).then((bytes) => {
+          if (!bytes || !bytes.length || this.life.closed) return;
+          this.onOcrImage(bytes);
         });
       }
     } else if ('copy' in message && validText(message.copy)) {
@@ -373,6 +408,7 @@ export class QuickShelf {
       launcher.setenv('MIRAI_TRAY_WIDTH', String(this.rect.width), true);
       const {client, process, exclude} = launchTray(launcher, ['gjs', '-m', this.path + '/tray.js']);
       channel.attach(process);
+      this.lastHistoryVersion = -1;
       this.updateTray();
       // A client finalized before its process exits can unmanage its window
       // during a GC sweep in Mutter 46. Keep both together until disconnect.
@@ -461,6 +497,7 @@ export class QuickShelf {
     this.channel = undefined;
     this.tray = undefined;
     this.window = undefined;
+    this.lastHistoryVersion = -1;
     if (hadJoin) this.onJoin(false);
   }
 

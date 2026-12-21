@@ -5,6 +5,7 @@ export type HudKind =
   | 'keyboard-backlight'
   | 'microphone'
   | 'battery'
+  | 'bluetooth'
   | 'notification'
   | 'keyboard';
 export type Tab = Page;
