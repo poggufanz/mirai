@@ -20,12 +20,13 @@ export const activities = {
   tasks: {...pages.tasks, module: 'tasks'},
   shelf: {...pages.shelf, name: 'File and text shelf', module: 'shelf'},
   ask: {...pages.ask, module: 'ask'},
+  capture: {name: 'Capture', icon: 'camera-photo-symbolic', module: 'capture'},
 } as const;
 
 export type Activity = keyof typeof activities;
 export type HubSection = Exclude<Activity, Page>;
 export type Destination = Page | HubSection;
-export const hubSections: readonly HubSection[] = ['timer', 'water', 'prayer', 'widgets', 'today'];
+export const hubSections: readonly HubSection[] = ['timer', 'water', 'prayer', 'widgets', 'today', 'capture'];
 
 export function isPage(key: string): key is Page {
   return allPages.some((id) => id === key);

@@ -23,6 +23,7 @@
     <key name="enable-today" type="b"><default>true</default><summary>Today in Hub</summary></key>
     <key name="enable-ask" type="b"><default>true</default><summary>Ask Mirai</summary></key>
     <key name="enable-ocr" type="b"><default>true</default><summary>Offline text recognition</summary></key>
+    <key name="enable-capture" type="b"><default>true</default><summary>Native screenshots, recordings and annotation</summary></key>
     <key name="show-clock" type="b"><default>true</default><summary>Show the original clock</summary></key>
     <key name="hover-expand" type="b"><default>true</default><summary>Open the selected tab on hover</summary></key>
     <key name="task-reminders" type="b"><default>true</default><summary>Enable task reminders</summary></key>

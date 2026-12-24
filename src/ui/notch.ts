@@ -45,6 +45,7 @@ import {action, copy, icon, iconButton, label, row, scrollable, space, stack} fr
 import {MediaCard} from './media';
 import {DateBar} from './dateBar';
 import {QuickShelf} from './shelf';
+import {Capture} from './capture';
 
 const demo: Media = {
   title: 'Paper Sky',
@@ -128,6 +129,7 @@ export class Notch {
   private tasks: Tasks;
   private pomodoro: Focus;
   private dashboard: Dashboard;
+  private capture: Capture;
   private power = new PowerMonitor(
     (hud) => {
       if (this.system) this.showSystem(hud);
@@ -268,6 +270,15 @@ export class Notch {
           this.card.animate(!!this.media?.playing, this.card.waves.visible && !this.hidden && !this.saving);
       },
     );
+    this.capture = new Capture(
+      () => this.close(),
+      () => {
+        this.open('hub', true, true);
+        this.dashboard.show('capture');
+      },
+      (entry) => this.edit(entry),
+      this.resize,
+    );
     const edit = (entry?: St.Entry) => this.edit(entry);
     this.tasks = new Tasks(this.planner, resize, edit, () => this.services.retryCalendar(), prefs);
     this.pomodoro = new Focus(this.planner, (time, notice) => {
@@ -294,6 +305,7 @@ export class Notch {
       edit,
       () => this.power.peripherals,
       path,
+      this.capture,
     );
     this.emptySetupBtn = action(
       'Setup guide',
@@ -1598,6 +1610,7 @@ export class Notch {
     this.planner.destroy();
     this.tasks.destroy();
     this.dashboard.destroy();
+    this.capture.destroy();
     this.pomodoro.destroy();
     this.navigation.life.close();
     this.actor.remove_all_transitions();

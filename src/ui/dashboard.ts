@@ -30,6 +30,7 @@ import type {PeripheralBattery, Power} from '../core/state';
 import type {Services} from '../core/services';
 import {eventRow} from './tasks';
 import type {Focus} from './focus';
+import type {Capture} from './capture';
 import {
   action,
   button,
@@ -53,6 +54,7 @@ export class Dashboard {
   readonly actor = stack('mirai-hub');
   private controls = row();
   private waterCard = stack('mirai-card mirai-control mirai-water');
+  private captureCard = stack('mirai-card mirai-capture-card');
   private prayerCard = stack('mirai-card mirai-prayer');
   private glance = row();
   private overview = stack('mirai-today');
@@ -87,11 +89,21 @@ export class Dashboard {
     private focus: (entry?: St.Entry) => void,
     private peripherals: () => PeripheralBattery[] = () => [],
     private path = '',
+    private capture?: Capture,
   ) {
     this.controls.add_child(this.pomodoro.actor);
     this.controls.add_child(this.waterCard);
     this.controls.add_style_class_name('mirai-pair');
     this.glance.add_style_class_name('mirai-pair');
+    this.captureCard.add_child(
+      row(
+        icon('camera-photo-symbolic', 15),
+        label('Capture', 'mirai-label'),
+        space(),
+        iconButton('Screenshot select area', 'camera-photo-symbolic', () => this.capture?.screenshot(true), 'mirai-small'),
+        iconButton('Record screen', 'media-record-symbolic', () => this.capture?.record(), 'mirai-small'),
+      ),
+    );
     this.mirrorCard.visible = false;
     for (const actor of [
       this.controls,
@@ -103,6 +115,7 @@ export class Dashboard {
       this.detailView,
     ])
       this.actor.add_child(actor);
+    if (this.capture) this.actor.add_child(this.capture.actor);
   }
 
   stopMirror() {
@@ -164,6 +177,7 @@ export class Dashboard {
   }
 
   escape() {
+    if (this.section === 'capture' && this.capture?.escape()) return true;
     if (this.mirrorOpen) {
       this.toggleMirror();
       return true;
@@ -240,7 +254,7 @@ export class Dashboard {
     const now = new Date();
     const prayerOpen = this.section === 'prayer';
     const inSetup = this.setupStep !== null;
-    const details = !!this.detail || this.section === 'today' || inSetup;
+    const details = !!this.detail || this.section === 'today' || this.section === 'capture' || inSetup;
     const timer = this.enabled('timer'),
       water = this.enabled('water');
     this.pomodoro.actor.visible = timer;
@@ -251,7 +265,9 @@ export class Dashboard {
     this.overview.visible = !details && !prayerOpen && this.enabled('today');
     this.setupCard.visible =
       !details && !prayerOpen && !this.planner.settings.get_boolean('onboarding-complete');
-    this.detailView.visible = details;
+    this.captureCard.visible = !details && !prayerOpen && this.enabled('capture');
+    this.detailView.visible = details && this.section !== 'capture';
+    if (this.capture) this.capture.actor.visible = this.section === 'capture';
     for (const actor of [
       this.waterCard,
       this.prayerCard,
@@ -270,6 +286,10 @@ export class Dashboard {
       else card.remove_style_class_name('mirai-target');
     }
     if (inSetup) return this.renderSetup(this.setupStep!);
+    if (this.section === 'capture') {
+      this.capture?.draw();
+      return;
+    }
     if (this.detail) return this.widgetDetails(this.detail, now);
     if (this.section === 'today') return this.today(now);
     if (timer) this.pomodoro.draw();

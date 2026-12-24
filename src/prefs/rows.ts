@@ -188,6 +188,9 @@ export function populate(window: Adw.PreferencesWindow, settings: Gio.Settings) 
     'Privacy mode',
     'Keep the notch hidden until you turn this off or press the shortcut',
   );
+  const capture = page('Capture', 'camera-photo-symbolic');
+  const captureGroup = group(capture, 'Native capture', 'Screenshot and screen recording tools inside the Mirai drawer.');
+  toggle(captureGroup, 'enable-capture', 'Screenshot and screen recording', 'Use GNOME Shell capture and annotate screenshots with text, pen strokes and arrows.');
   const setupRow = new Adw.ActionRow({
     title: 'Setup guide',
     subtitle: 'Show the guided 3-step setup banner inside the Hub again',
