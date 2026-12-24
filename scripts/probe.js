@@ -1764,6 +1764,7 @@ export default class Probe extends Extension {
       const long = 'This entry uses several words to check line wrapping and scroll behaviour. '.repeat(24);
       const oldMedia = notch.media;
       const oldLyrics = services.lyrics;
+      const oldSplit = settings.get_boolean('split-lyrics');
       try {
         notch.media = {...notch.demo, title: long, track: '/limits'};
         services.lyrics = {
@@ -1783,6 +1784,26 @@ export default class Probe extends Extension {
         check(card.lyricLines.height > 100 && card.wrapLyrics, 'Full lyrics unavailable');
         this.measure(notch, 'wrapped-media');
         card.lyricButton.emit('clicked', 1);
+        // Long wrapped lines in the side-by-side pane must scroll inside a
+        // bounded viewport instead of stretching the player below its header.
+        settings.set_boolean('split-lyrics', true);
+        services.lyrics = {
+          index: 1,
+          status: '',
+          lines: [0, 1, 2].map((time) => ({time, text: long.slice(0, 200)})),
+        };
+        notch.open('expanded');
+        await wait(450);
+        this.measure(notch, 'long-split-media');
+        check(
+          card.lyricBox.height <= 158.5 &&
+            card.actor.height < 300 &&
+            card.lyricLines.height > card.lyricBox.height,
+          'Split lyrics escaped their viewport ' +
+            JSON.stringify({panel: card.actor.height, viewport: card.lyricBox.height, content: card.lyricLines.height}),
+        );
+        await screenshot('long-split-lyrics');
+        settings.set_boolean('split-lyrics', oldSplit);
         notch.media = oldMedia;
         services.lyrics = oldLyrics;
         settings.set_int('water-goal', 6000);
@@ -1872,6 +1893,7 @@ export default class Probe extends Extension {
           'round-length',
           'notch-scale',
           'appearance',
+          'split-lyrics',
         ])
           settings.reset(key);
       }

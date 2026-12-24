@@ -919,6 +919,10 @@ export class MediaCard {
     this.artist.setMode(dual);
     this.source.setMode(dual);
     this.lyricBox.style = dual ? 'max-height: 158px;' : 'max-height: 124px;';
+    // A long wrapped lyric can otherwise win the ScrollView's natural-height
+    // negotiation on Mutter 51 and stretch the whole player below its header.
+    // Keep the split pane bounded in actor pixels so the body scrolls inside it.
+    this.lyricBox.height = dual ? 158 : -1;
     const parent = this.lyricBox.get_parent();
     if (dual) {
       if (parent !== this.rightCol) {
